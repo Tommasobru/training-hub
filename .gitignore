@@ -1,0 +1,21 @@
+# Segreti
+.env
+
+# Ambiente Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Dati locali e log
+data/*.db
+data/*.db-*
+data/*.pid
+logs/
+
+# Artefatti launcher
+build/
+
+# macOS
+.DS_Store

@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Training Hub</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏅</text></svg>">
+  <script src="https://cdn.tailwindcss.com/3.4.5"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/app.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
+</head>
+<body x-data="app()" x-init="init()" class="min-h-screen">
+
+<!-- ============ Header ============ -->
+<header class="sticky top-0 z-30 border-b border-token" style="background: var(--surface)">
+  <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center gap-3">
+    <div class="flex items-center gap-2 mr-4">
+      <span class="text-2xl">🏅</span>
+      <div>
+        <div class="font-bold leading-tight">Training Hub</div>
+        <div class="text-xs muted leading-tight">Triathlon · Maratona · Palestra</div>
+      </div>
+    </div>
+    <nav class="flex flex-wrap gap-1">
+      <template x-for="t in tabs" :key="t.id">
+        <button class="tab" :class="tab === t.id && 'active'" @click="go(t.id)" x-text="t.label"></button>
+      </template>
+    </nav>
+    <div class="ml-auto flex items-center gap-2">
+      <button class="btn btn-primary" @click="openWorkoutForm()">＋ Allenamento</button>
+      <button class="btn btn-sm" title="Tema chiaro/scuro" @click="toggleTheme()">◐</button>
+      <button class="btn btn-sm btn-danger" title="Spegni l'app" @click="shutdown()">⏻ Spegni</button>
+    </div>
+  </div>
+</header>
+
+<main class="max-w-7xl mx-auto px-4 py-6">
+
+  <!-- ============ DASHBOARD ============ -->
+  <section x-show="tab === 'dashboard'" x-cloak>
+    <div class="flex flex-wrap items-center gap-2 mb-4">
+      <h1 class="text-xl font-bold mr-auto">Dashboard</h1>
+      <span class="text-sm muted">Periodo:</span>
+      <template x-for="w in [8, 12, 26, 52]" :key="w">
+        <button class="chip" :class="weeks === w && 'active'" @click="weeks = w; loadSummary()" x-text="w + ' sett.'"></button>
+      </template>
+    </div>
+
+    <template x-if="summary">
+      <div class="space-y-4">
+        <!-- KPI settimana corrente -->
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <template x-for="sp in sportKeys" :key="sp">
+            <div class="card p-4">
+              <div class="flex items-center gap-2 text-sm muted"><span class="dot" :class="'dot-' + sp"></span><span x-text="SPORTS[sp].label + ' · settimana'"></span></div>
+              <div class="text-2xl font-bold mt-1" x-text="kpiMain(sp)"></div>
+              <div class="text-xs muted" x-text="summary.this_week.sessions[sp] + ' sessioni · ' + fmtHours(summary.this_week.duration_h[sp])"></div>
+            </div>
+          </template>
+          <div class="card p-4 col-span-2 lg:col-span-1">
+            <div class="text-sm muted">Carico (ACWR)</div>
+            <div class="text-2xl font-bold mt-1" x-text="summary.load.acwr ?? '–'"></div>
+            <div class="text-xs font-semibold" :class="loadClass()" x-text="loadIcon() + ' ' + summary.load.zone"></div>
+            <div class="text-xs muted" x-text="'7gg ' + summary.load.acute + ' · media 28gg ' + summary.load.chronic"></div>
+          </div>
+        </div>
+
+        <!-- Obiettivo -->
+        <div class="card p-4">
+          <template x-if="summary.goal">
+            <div class="flex flex-col md:flex-row md:items-center gap-4">
+              <div class="md:w-1/3">
+                <div class="text-sm muted">Obiettivo</div>
+                <div class="text-lg font-bold" x-text="summary.goal.name"></div>
+                <div class="text-sm muted" x-text="summary.goal.label + ' · ' + fmtDate(summary.goal.race_date) + (summary.goal.target_time ? ' · obiettivo ' + summary.goal.target_time : '')"></div>
+                <div class="mt-2 text-3xl font-bold" x-text="summary.goal.days_left >= 0 ? summary.goal.days_left + ' giorni' : 'Gara passata'"></div>
+                <div class="text-xs muted" x-text="summary.goal.days_left >= 0 ? summary.goal.weeks_left + ' settimane alla gara' : ''"></div>
+              </div>
+              <div class="flex-1 space-y-3">
+                <div class="text-sm muted">Prontezza distanza (sessione più lunga ultime 8 settimane vs distanza gara)</div>
+                <template x-for="d in summary.goal.disciplines" :key="d.sport">
+                  <div>
+                    <div class="flex justify-between text-sm mb-1">
+                      <span class="flex items-center gap-2"><span class="dot" :class="'dot-' + d.sport"></span><span x-text="SPORTS[d.sport].label"></span></span>
+                      <span class="muted" x-text="fmtDist(d.sport, d.longest_km) + ' / ' + fmtDist(d.sport, d.race_km) + ' · ' + d.pct + '%'"></span>
+                    </div>
+                    <div class="h-2 rounded-full surface-2 overflow-hidden"><div class="h-2 rounded-full" :class="'bar-' + d.sport" :style="'width:' + d.pct + '%'"></div></div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+          <template x-if="!summary.goal">
+            <div class="flex items-center justify-between gap-3">
+              <div><div class="font-semibold">Nessun obiettivo impostato</div><div class="text-sm muted">Imposta la tua gara (maratona, triathlon…) per vedere countdown e avanzamento.</div></div>
+              <button class="btn" @click="go('settings')">Imposta obiettivo</button>
+            </div>
+          </template>
+        </div>
+
+        <!-- Grafici -->
+        <div class="grid lg:grid-cols-2 gap-4">
+          <div class="card p-4">
+            <div class="flex items-center justify-between mb-2">
+              <h2 class="font-semibold">Ore di allenamento a settimana</h2>
+              <div class="flex gap-3 text-xs muted">
+                <template x-for="sp in sportKeys" :key="sp"><span class="flex items-center gap-1"><span class="dot" :class="'dot-' + sp"></span><span x-text="SPORTS[sp].label"></span></span></template>
+              </div>
+            </div>
+            <div class="chart-box"><canvas id="chVolume"></canvas></div>
+          </div>
+          <div class="card p-4">
+            <div class="flex items-center justify-between mb-2 gap-2 flex-wrap">
+              <h2 class="font-semibold">Distanza settimanale</h2>
+              <div class="flex gap-1">
+                <template x-for="sp in ['swim','bike','run']" :key="sp">
+                  <button class="chip" :class="distSport === sp && 'active'" @click="distSport = sp; renderCharts()"><span class="dot" :class="'dot-' + sp"></span><span x-text="SPORTS[sp].label"></span></button>
+                </template>
+              </div>
+            </div>
+            <div class="chart-box"><canvas id="chDistance"></canvas></div>
+          </div>
+          <div class="card p-4">
+            <h2 class="font-semibold mb-2">Passo medio corsa <span class="text-xs muted font-normal">(min/km, più in alto = più veloce)</span></h2>
+            <div class="chart-box"><canvas id="chRunPace"></canvas></div>
+          </div>
+          <div class="card p-4">
+            <h2 class="font-semibold mb-2">Passo nuoto <span class="text-xs muted font-normal">(min/100m, più in alto = più veloce)</span></h2>
+            <div class="chart-box"><canvas id="chSwimPace"></canvas></div>
+          </div>
+          <div class="card p-4">
+            <h2 class="font-semibold mb-2">Velocità media bici <span class="text-xs muted font-normal">(km/h)</span></h2>
+            <div class="chart-box"><canvas id="chBike"></canvas></div>
+          </div>
+          <div class="card p-4">
+            <h2 class="font-semibold mb-2">Tonnellaggio palestra <span class="text-xs muted font-normal">(kg sollevati per sessione)</span></h2>
+            <div class="chart-box"><canvas id="chGym"></canvas></div>
+          </div>
+          <div class="card p-4 lg:col-span-2">
+            <h2 class="font-semibold mb-2">Carico settimanale <span class="text-xs muted font-normal">(session-RPE = minuti × fatica percepita)</span></h2>
+            <div class="chart-box"><canvas id="chLoad"></canvas></div>
+          </div>
+        </div>
+      </div>
+    </template>
+  </section>
+
+  <!-- ============ ALLENAMENTI ============ -->
+  <section x-show="tab === 'workouts'" x-cloak>
+    <div class="flex flex-wrap items-center gap-2 mb-4">
+      <h1 class="text-xl font-bold mr-auto">Storico allenamenti</h1>
+      <button class="chip" :class="!filterSport && 'active'" @click="filterSport = ''; loadWorkouts()">Tutti</button>
+      <template x-for="sp in sportKeys" :key="sp">
+        <button class="chip" :class="filterSport === sp && 'active'" @click="filterSport = sp; loadWorkouts()"><span class="dot" :class="'dot-' + sp"></span><span x-text="SPORTS[sp].label"></span></button>
+      </template>
+    </div>
+    <div class="card overflow-x-auto">
+      <table class="data w-full min-w-[720px]">
+        <thead><tr><th>Data</th><th>Disciplina</th><th>Tipo</th><th>Distanza</th><th>Tempo</th><th>Passo / Vel.</th><th>FC</th><th>RPE</th><th>Note</th><th>Fonte</th><th></th></tr></thead>
+        <tbody>
+          <template x-for="w in workouts" :key="w.id">
+            <tr>
+              <td class="whitespace-nowrap" x-text="fmtDate(w.date)"></td>
+              <td><span class="flex items-center gap-2"><span class="dot" :class="'dot-' + w.sport"></span><span x-text="SPORTS[w.sport].label"></span></span></td>
+              <td class="muted" x-text="w.workout_type || w.gym_focus || w.swim_style || ''"></td>
+              <td x-text="w.distance_km ? fmtDist(w.sport, w.distance_km) : (w.tonnage_kg ? fmtNum(w.tonnage_kg) + ' kg' : '–')"></td>
+              <td x-text="fmtDuration(w.duration_sec)"></td>
+              <td x-text="paceText(w)"></td>
+              <td x-text="w.avg_hr ? w.avg_hr + (w.max_hr ? '/' + w.max_hr : '') : '–'"></td>
+              <td x-text="w.rpe || '–'"></td>
+              <td class="muted max-w-[220px] truncate" :title="w.notes" x-text="w.notes || w.title || ''"></td>
+              <td><span class="chip" x-show="w.source !== 'web'" x-text="sourceLabel(w.source)"></span></td>
+              <td class="whitespace-nowrap text-right">
+                <button class="btn btn-sm" @click="openWorkoutForm(w)">Modifica</button>
+                <button class="btn btn-sm btn-danger" @click="deleteWorkout(w)">✕</button>
+              </td>
+            </tr>
+          </template>
+          <tr x-show="!workouts.length"><td colspan="11" class="text-center muted py-8">Nessun allenamento. Aggiungine uno con “＋ Allenamento” o scrivendo al bot Telegram.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ PIANO / CALENDARIO ============ -->
+  <section x-show="tab === 'plan'" x-cloak>
+    <div class="flex flex-wrap items-center gap-2 mb-4">
+      <h1 class="text-xl font-bold mr-auto">Piano settimanale</h1>
+      <button class="btn btn-sm" @click="shiftWeek(-1)">◀</button>
+      <span class="font-semibold text-sm" x-text="weekLabel()"></span>
+      <button class="btn btn-sm" @click="shiftWeek(1)">▶</button>
+      <button class="btn btn-sm" @click="weekStart = monday(new Date()); loadPlan()">Oggi</button>
+      <button class="btn btn-sm" @click="openAdapt()" title="Racconta al coach come ti senti: adatta i prossimi allenamenti">🔄 Adatta con il coach</button>
+      <button class="btn btn-primary btn-sm" @click="openPlannedForm()">＋ Sessione</button>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-7 gap-2">
+      <template x-for="day in weekDays()" :key="day.iso">
+        <div class="card p-2 min-h-[160px]" :style="day.iso === todayIso() ? 'outline: 2px solid var(--accent)' : ''">
+          <div class="text-xs font-semibold muted mb-2" x-text="day.label"></div>
+          <template x-for="p in planned.filter(p => p.date === day.iso)" :key="'p' + p.id">
+            <div class="rounded-lg p-2 mb-2 text-xs surface-2 cursor-pointer session-card" :style="'border-left: 4px solid var(--' + p.sport + ')'" @click="openSession(p)" :class="p.completed && 'opacity-70'">
+              <div class="flex items-center gap-1 muted text-[10px] uppercase tracking-wide">
+                <span x-text="SPORTS[p.sport].label"></span>
+                <span x-show="p.intensity" class="int-dot" :class="intensityClass(p.intensity)" :title="p.intensity"></span>
+              </div>
+              <div class="font-semibold" x-text="(p.completed ? '✅ ' : '') + p.title"></div>
+              <div class="muted" x-text="planTarget(p)"></div>
+              <div class="mt-1 line-clamp-2" x-show="sessionStats(p)" x-text="(p.sport === 'gym' ? '🏋️ ' : '▸ ') + sessionStats(p)"></div>
+              <div class="flex gap-1 mt-2" @click.stop>
+                <button class="btn btn-sm" @click="togglePlanned(p)" x-text="p.completed ? 'Riapri' : 'Fatto'"></button>
+                <button class="btn btn-sm" x-show="!p.completed && p.date >= todayIso()" @click="openAdapt(p)" title="Adatta con il coach">🔄</button>
+                <button class="btn btn-sm" @click="openPlannedForm(p)">✎</button>
+              </div>
+            </div>
+          </template>
+          <template x-for="w in weekWorkouts.filter(w => w.date === day.iso)" :key="'w' + w.id">
+            <div class="rounded-lg p-2 mb-2 text-xs border border-token" :style="'border-left: 4px solid var(--' + w.sport + ')'">
+              <div class="font-semibold" x-text="'✔ ' + SPORTS[w.sport].label + (w.workout_type ? ' · ' + w.workout_type : '')"></div>
+              <div class="muted" x-text="[w.distance_km ? fmtDist(w.sport, w.distance_km) : '', fmtDuration(w.duration_sec)].filter(Boolean).join(' · ')"></div>
+            </div>
+          </template>
+        </div>
+      </template>
+    </div>
+    <div class="text-xs muted mt-2">Riquadri pieni = sessioni pianificate (clicca per la scheda completa) · riquadri bordati = allenamenti svolti.</div>
+
+    <h2 class="text-lg font-bold mt-8 mb-3">Piani e schede</h2>
+    <div class="space-y-3">
+      <template x-for="pl in plans" :key="pl.id">
+        <div class="card p-4">
+          <div class="flex items-start gap-2">
+            <div class="flex-1 cursor-pointer" @click="togglePlanOpen(pl)">
+              <div class="font-semibold"><span x-text="openPlanId === pl.id ? '▾ ' : '▸ '"></span><span x-text="pl.title"></span></div>
+              <div class="text-xs muted" x-text="[pl.start_date ? fmtDate(pl.start_date) + ' → ' + fmtDate(pl.end_date) : '', pl.weeks.length > 1 ? pl.weeks.length + ' settimane' : '', pl.sessions.length + ' sessioni', planProgress(pl) + '% completato', pl.created_by === 'ai' ? 'AI Coach' : 'manuale'].filter(Boolean).join(' · ')"></div>
+            </div>
+            <button class="btn btn-sm" x-show="needsStructure(pl)" :disabled="structuring" @click="structurePlan(pl)" title="Trasforma le descrizioni in tabelle di esercizi e fasi, senza cambiare il contenuto"
+                    x-text="structuring === pl.id ? 'Riorganizzo…' : '✨ Rendi chiare le schede'"></button>
+            <button class="btn btn-sm" @click="weekStart = monday(new Date(pl.start_date)); loadPlan()">Vai</button>
+            <button class="btn btn-sm btn-danger" @click="deletePlan(pl)">✕</button>
+          </div>
+          <p class="text-sm mt-2 muted" x-text="pl.summary"></p>
+          <div x-show="openPlanId === pl.id" class="grid md:grid-cols-2 xl:grid-cols-3 gap-3 mt-3">
+            <template x-for="g in planWeeks(pl)" :key="g.w ? g.w.week : 'all'">
+              <div class="rounded-xl p-3 surface-2" :style="g.w && g.w.start_date <= todayIso() && todayIso() <= g.w.end_date ? 'outline: 2px solid var(--accent)' : ''">
+                <div class="flex items-baseline gap-2">
+                  <div class="font-semibold text-sm flex-1" x-text="g.w ? 'Settimana ' + g.w.week + (g.w.phase ? ' · ' + g.w.phase : '') : 'Scheda'"></div>
+                  <button class="btn btn-sm" x-show="g.w" @click="weekStart = monday(new Date(g.w.start_date)); loadPlan(); window.scrollTo({ top: 0, behavior: 'smooth' })">Vai</button>
+                </div>
+                <div class="text-xs muted" x-show="g.w" x-text="g.w ? fmtDate(g.w.start_date, true) + ' → ' + fmtDate(g.w.end_date, true) + (weekHours(g.sessions) ? ' · ' + weekHours(g.sessions) : '') : ''"></div>
+                <div class="text-xs mt-1" x-show="g.w?.focus" x-text="g.w?.focus"></div>
+                <div class="mt-2 space-y-1">
+                  <template x-for="s in g.sessions" :key="s.id">
+                    <div class="text-xs rounded px-2 py-1 cursor-pointer session-card" style="background: var(--surface)" :style="'border-left: 3px solid var(--' + s.sport + ')'" @click="openSession(s)">
+                      <span class="font-semibold" x-text="(s.completed ? '✅ ' : '') + fmtDate(s.date, true)"></span>
+                      <span x-text="' · ' + SPORTS[s.sport].label + ' — ' + s.title"></span>
+                      <span class="muted" x-text="planTarget(s) ? ' (' + planTarget(s) + ')' : ''"></span>
+                      <div class="muted truncate" x-show="sessionStats(s)" x-text="sessionStats(s)"></div>
+                    </div>
+                  </template>
+                  <div x-show="!g.sessions.length" class="text-xs muted">Nessuna sessione.</div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </template>
+      <div x-show="!plans.length" class="muted text-sm">Nessun piano. Chiedilo all'AI Coach (es. «fammi un piano di 8 settimane per la mezza»).</div>
+    </div>
+  </section>
+
+  <!-- ============ COACH ============ -->
+  <section x-show="tab === 'coach'" x-cloak>
+    <div class="grid lg:grid-cols-3 gap-4">
+      <div class="card lg:col-span-2 flex flex-col" style="height: calc(100vh - 150px); min-height: 480px">
+        <div class="p-4 border-b border-token flex items-center gap-2">
+          <h1 class="font-bold mr-auto">AI Coach</h1>
+          <label class="flex items-center gap-1 text-xs muted" x-show="!compareMode">Modello
+            <select class="input py-1 text-xs" style="width:auto" x-model="coachProvider" @change="setProvider(coachProvider)">
+              <template x-for="a in (coachSettings?.available || [])" :key="a.key">
+                <option :value="a.key" x-text="a.label + ' · ' + a.model" :selected="a.key === coachProvider"></option>
+              </template>
+            </select>
+          </label>
+          <button class="chip" :class="compareMode && 'active'" @click="compareMode = !compareMode" title="Invia la stessa domanda ad Anthropic e OpenAI">⚖️ Confronta</button>
+          <button class="btn btn-sm" @click="clearChat()">Svuota chat</button>
+        </div>
+        <div id="chatScroll" class="flex-1 overflow-y-auto p-4 space-y-3">
+          <div x-show="!chat.length" class="muted text-sm">
+            Chiedi qualsiasi cosa sul tuo allenamento. Il coach legge il tuo storico dal database (ultimi allenamenti, volumi, carico, obiettivo).
+            La conversazione è condivisa con il bot Telegram.
+          </div>
+          <template x-for="m in chat" :key="m.id">
+            <div class="flex" :class="m.role === 'user' ? 'justify-end' : 'justify-start'">
+              <div class="rounded-2xl px-4 py-2 max-w-[85%] text-sm" :class="m.role === 'user' ? 'bubble-user' : 'bubble-ai prose-coach'">
+                <template x-if="m.role === 'user'"><div class="whitespace-pre-wrap" x-text="m.content"></div></template>
+                <template x-if="m.role !== 'user'"><div x-html="md(m.content)"></div></template>
+                <div class="text-[10px] opacity-60 mt-1" x-text="[m.role !== 'user' && m.provider ? providerLabel(m.provider) : '', m.channel === 'telegram' ? 'via Telegram' : ''].filter(Boolean).join(' · ')"></div>
+              </div>
+            </div>
+          </template>
+          <template x-for="c in comparisons" :key="'c' + c.id">
+            <div class="space-y-2">
+              <div class="flex justify-end"><div class="rounded-2xl px-4 py-2 max-w-[85%] text-sm bubble-user whitespace-pre-wrap" x-text="'⚖️ ' + c.question"></div></div>
+              <div class="grid md:grid-cols-2 gap-2">
+                <template x-for="(ans, p) in c.answers" :key="p">
+                  <div class="rounded-2xl px-4 py-3 text-sm bubble-ai" :style="c.winner === p ? 'outline: 2px solid var(--good)' : ''">
+                    <div class="flex items-center gap-2 mb-1 text-xs font-semibold">
+                      <span x-text="providerLabel(p) + ' · ' + ans.model"></span>
+                      <span class="muted font-normal" x-text="ans.seconds + ' s'"></span>
+                      <button class="btn btn-sm ml-auto" @click="voteCompare(c, p)" x-text="c.winner === p ? '🏆 Migliore' : '👍 Migliore'"></button>
+                    </div>
+                    <div x-show="ans.ok" class="prose-coach" x-html="md(ans.result)"></div>
+                    <div x-show="!ans.ok" class="status-bad" x-text="'⚠️ ' + ans.error"></div>
+                  </div>
+                </template>
+              </div>
+              <div class="text-center"><button class="btn btn-sm" @click="voteCompare(c, 'pari')" x-text="c.winner === 'pari' ? '🤝 Pari (votato)' : '🤝 Pari'"></button></div>
+            </div>
+          </template>
+          <div x-show="chatLoading" class="flex"><div class="rounded-2xl px-4 py-2 text-sm bubble-ai muted" x-text="compareMode ? 'Anthropic e OpenAI stanno pensando…' : 'Il coach sta pensando…'"></div></div>
+        </div>
+        <form class="p-3 border-t border-token flex gap-2" @submit.prevent="sendChat()">
+          <textarea class="input" rows="2" :placeholder="compareMode ? 'Modalità confronto: la domanda va a entrambi i modelli' : 'Es. Fammi un piano di 8 settimane per la mezza · Ho dormito male, adatta l\'allenamento di domani'" x-model="chatInput"
+                    @keydown.enter="if (!$event.shiftKey) { $event.preventDefault(); sendChat() }"></textarea>
+          <button class="btn btn-primary" :disabled="chatLoading || !chatInput.trim()">Invia</button>
+        </form>
+      </div>
+
+      <div class="space-y-4">
+        <div class="card p-4">
+          <h2 class="font-semibold mb-3">Azioni rapide</h2>
+          <div class="grid gap-2">
+            <button class="btn justify-start" :disabled="chatLoading" @click="quick('analysis')">📈 Analizza ultimi allenamenti</button>
+            <button class="btn justify-start" :disabled="chatLoading" @click="quick('overtraining')">⚠️ Rischio sovrallenamento</button>
+            <button class="btn justify-start" :disabled="chatLoading" @click="quick('balance')">⚖️ Bilanciamento discipline</button>
+            <button class="btn justify-start" :disabled="chatLoading" @click="quick('race_readiness')">🏁 Prontezza per la gara</button>
+          </div>
+        </div>
+        <div class="card p-4">
+          <h2 class="font-semibold mb-3">Genera un piano</h2>
+          <div class="space-y-2">
+            <textarea class="input" rows="3" x-model="planReq.request" placeholder="Es. Piano verso la mezza maratona: 4 corse e 1 palestra a settimana, lungo la domenica"></textarea>
+            <div class="flex flex-wrap gap-1">
+              <template x-for="s in planSuggestions" :key="s">
+                <button class="chip" @click="planReq.request = s" x-text="s"></button>
+              </template>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div><label class="label">Inizio</label><input type="date" class="input" x-model="planReq.start_date"></div>
+              <div><label class="label">Durata</label><select class="input" x-model.number="planReq.weeks">
+                <template x-for="n in [1, 2, 3, 4, 6, 8, 10, 12, 16]" :key="n"><option :value="n" x-text="n === 1 ? '1 settimana' : n + ' settimane'" :selected="n === planReq.weeks"></option></template>
+              </select></div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button class="btn btn-primary justify-center" :disabled="planLoading || planReq.request.trim().length < 3" @click="generatePlan()" x-text="planLoading ? 'Generazione…' : '🧠 Genera'"></button>
+              <button class="btn justify-center" :disabled="planLoading || planReq.request.trim().length < 3 || planReq.weeks > 4" @click="comparePlans()" :title="planReq.weeks > 4 ? 'Il confronto è disponibile fino a 4 settimane' : ''">⚖️ Confronta</button>
+            </div>
+            <div class="text-xs muted" x-text="'Genera usa ' + providerLabel(coachProvider) + (planReq.weeks > 2 ? ': prima imposta le fasi, poi dettaglia una scheda per settimana (può richiedere qualche minuto).' : '; Confronta chiede il piano a entrambi.')"></div>
+            <div class="text-xs muted">Puoi anche chiederlo in chat, e dire al coach come ti senti per adattare gli allenamenti.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ IMPOSTAZIONI ============ -->
+  <section x-show="tab === 'settings'" x-cloak>
+    <h1 class="text-xl font-bold mb-4">Impostazioni</h1>
+    <div class="grid lg:grid-cols-2 gap-4">
+
+      <!-- Strava -->
+      <div class="card p-4 space-y-3">
+        <div class="flex items-center gap-2"><h2 class="font-semibold mr-auto">🔄 Strava (Garmin → Strava → app)</h2>
+          <span class="chip" x-show="strava?.connected" x-text="'✓ ' + (strava?.athlete || 'collegato')"></span></div>
+        <template x-if="strava && !strava.configured">
+          <div class="text-sm space-y-2">
+            <p>Per collegare Strava serve una tua "app API" Strava (gratuita, 2 minuti):</p>
+            <ol class="list-decimal pl-5 space-y-1 muted">
+              <li>Vai su <a class="underline" href="https://www.strava.com/settings/api" target="_blank" rel="noopener">strava.com/settings/api</a> e crea un'applicazione.</li>
+              <li>In <b>Authorization Callback Domain</b> scrivi <code>localhost</code>.</li>
+              <li>Copia <b>Client ID</b> e <b>Client Secret</b> nel file <code>.env</code> (<code>STRAVA_CLIENT_ID</code>, <code>STRAVA_CLIENT_SECRET</code>).</li>
+              <li>Spegni e riapri l'app, poi torna qui e premi "Collega Strava".</li>
+            </ol>
+          </div>
+        </template>
+        <template x-if="strava && strava.configured && !strava.connected">
+          <div class="space-y-2">
+            <p class="text-sm muted">Autorizza la lettura delle attività. Alla prima connessione vengono importati gli ultimi mesi di corsa, bici e nuoto.</p>
+            <a class="btn btn-primary" href="/api/strava/connect">Collega Strava</a>
+          </div>
+        </template>
+        <template x-if="strava && strava.connected">
+          <div class="space-y-2 text-sm">
+            <div><span class="muted">Ultima sincronizzazione:</span> <span x-text="strava.last_sync_at ? new Date(strava.last_sync_at).toLocaleString('it-IT') : 'in corso…'"></span>
+              <span class="muted" x-text="' · automatica ogni ' + strava.interval_min + ' min'"></span></div>
+            <div class="status-bad" x-show="strava.last_error" x-text="'⚠️ ' + strava.last_error"></div>
+            <div class="flex flex-wrap gap-2">
+              <button class="btn btn-primary btn-sm" :disabled="syncing" @click="stravaSync(false)" x-text="syncing ? 'Sincronizzo…' : 'Sincronizza ora'"></button>
+              <button class="btn btn-sm" :disabled="syncing" @click="stravaSync(true)">Reimporta storico</button>
+              <button class="btn btn-sm btn-danger" @click="stravaDisconnect()">Scollega</button>
+            </div>
+            <p class="text-xs muted">Le attività già inserite a mano o da Telegram (stesso giorno, sport e distanza simile) vengono unite, non duplicate. La palestra non si importa: inseriscila dal bot con /palestra.</p>
+          </div>
+        </template>
+        <div class="border-t border-token pt-3">
+          <div class="font-semibold text-sm mb-1">Import file FIT (alternativa)</div>
+          <p class="text-xs muted mb-2">Garmin Connect → attività → ⚙️ → "Esporta originale" (.zip o .fit). Puoi selezionare più file.</p>
+          <input type="file" accept=".fit,.zip" multiple class="text-sm" @change="importFit($event)">
+        </div>
+      </div>
+
+      <!-- AI -->
+      <div class="card p-4 space-y-3">
+        <h2 class="font-semibold">🤖 AI Coach</h2>
+        <div>
+          <label class="label">Modello predefinito (web e Telegram)</label>
+          <div class="flex flex-wrap gap-2">
+            <template x-for="a in (coachSettings?.available || [])" :key="a.key">
+              <button class="chip" :class="coachProvider === a.key && 'active'" @click="setProvider(a.key)">
+                <span x-text="a.label + ' · ' + a.model"></span><span x-show="!a.configured" class="status-warn">(chiave mancante)</span>
+              </button>
+            </template>
+          </div>
+        </div>
+        <div x-show="compareStats">
+          <label class="label">Confronto Anthropic vs OpenAI (tuoi voti)</label>
+          <div class="flex gap-4 text-sm">
+            <span x-text="'Anthropic: ' + (compareStats?.votes.anthropic || 0)"></span>
+            <span x-text="'OpenAI: ' + (compareStats?.votes.openai || 0)"></span>
+            <span x-text="'Pari: ' + (compareStats?.votes.pari || 0)"></span>
+            <span class="muted" x-text="'su ' + (compareStats?.total || 0) + ' confronti'"></span>
+          </div>
+        </div>
+        <div>
+          <label class="label">Profilo atleta (letto dal coach a ogni risposta)</label>
+          <textarea class="input" rows="8" x-model="athleteProfile" placeholder="Incolla qui le note dalla tua sezione allenamenti di ChatGPT: età, peso, storico gare e tempi, infortuni, disponibilità settimanale, preferenze, zone FC/passo, obiettivi…"></textarea>
+          <div class="flex items-center gap-2 mt-2"><button class="btn btn-primary btn-sm" @click="saveProfile()">Salva profilo</button><span class="text-xs muted" x-text="athleteProfile.length + ' caratteri'"></span></div>
+        </div>
+      </div>
+
+      <!-- Obiettivi -->
+      <div class="card p-4">
+        <div class="flex items-center mb-3"><h2 class="font-semibold mr-auto">🏁 Obiettivi gara</h2><button class="btn btn-sm btn-primary" @click="openGoalForm()">＋ Obiettivo</button></div>
+        <template x-for="g in goals" :key="g.id">
+          <div class="flex items-center gap-2 py-2 border-b border-token">
+            <div class="flex-1">
+              <div class="font-semibold" x-text="(g.active ? '⭐ ' : '') + g.name"></div>
+              <div class="text-xs muted" x-text="goalLabel(g.goal_type) + ' · ' + fmtDate(g.race_date) + (g.target_time ? ' · ' + g.target_time : '')"></div>
+            </div>
+            <button class="btn btn-sm" @click="openGoalForm(g)">Modifica</button>
+            <button class="btn btn-sm btn-danger" @click="deleteGoal(g)">✕</button>
+          </div>
+        </template>
+        <div x-show="!goals.length" class="muted text-sm">Nessun obiettivo. Solo l'obiettivo con la stella è “attivo” e guida dashboard e coach.</div>
+      </div>
+
+      <!-- Sistema -->
+      <div class="card p-4 space-y-3" x-show="status">
+        <h2 class="font-semibold">⚙️ Stato sistema</h2>
+        <div class="text-sm"><span class="muted">Bot Telegram:</span>
+          <span x-text="!status?.telegram.configured ? '⛔ TELEGRAM_TOKEN non impostato' : (status.telegram.running ? (status.telegram.chat_id_set ? '✅ attivo' : '⚠️ attivo, manca TELEGRAM_CHAT_ID (scrivi /start al bot)') : '⚠️ configurato ma non avviato (vedi logs/app.log)')"></span></div>
+        <div class="text-sm" x-show="status?.telegram.running"><span class="muted">Notifiche:</span>
+          <span x-text="'promemoria alle ' + status?.schedule.morning_reminder + ' · report ' + dayName(status?.schedule.weekly_report_day) + ' alle ' + status?.schedule.weekly_report_time"></span></div>
+        <div class="text-xs muted">Chiavi e orari si modificano nel file <code>.env</code> nella cartella del progetto; poi riavvia l'app.</div>
+        <button class="btn btn-danger" @click="shutdown()">⏻ Spegni l'app</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============ MODALE ALLENAMENTO ============ -->
+<div x-show="form" x-cloak class="fixed inset-0 z-40 modal-backdrop flex items-start justify-center p-4 overflow-y-auto" @keydown.escape.window="form = null">
+  <div class="card w-full max-w-2xl p-5 mt-8" @click.outside="form = null" x-show="form">
+    <template x-if="form">
+      <form @submit.prevent="saveWorkout()" class="space-y-4">
+        <div class="flex items-center"><h2 class="text-lg font-bold mr-auto" x-text="form.id ? 'Modifica allenamento' : 'Nuovo allenamento'"></h2><button type="button" class="btn btn-sm" @click="form = null">✕</button></div>
+        <div class="flex flex-wrap gap-2">
+          <template x-for="sp in sportKeys" :key="sp">
+            <button type="button" class="chip" :class="form.sport === sp && 'active'" @click="form.sport = sp"><span class="dot" :class="'dot-' + sp"></span><span x-text="SPORTS[sp].label"></span></button>
+          </template>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
+          <div><label class="label">Data</label><input type="date" class="input" x-model="form.date" required></div>
+          <div><label class="label">Tempo totale (hh:mm:ss)</label><input class="input" x-model="form.duration" placeholder="0:48:00"></div>
+          <div x-show="form.sport !== 'gym'">
+            <label class="label" x-text="form.sport === 'swim' ? 'Distanza (metri)' : 'Distanza (km)'"></label>
+            <input type="number" step="any" min="0" class="input" x-model="form.distance">
+          </div>
+          <div x-show="form.sport === 'run'"><label class="label">Tipologia</label>
+            <select class="input" x-model="form.workout_type"><option value="">–</option><template x-for="o in RUN_TYPES"><option :value="o" x-text="o" :selected="o === form.workout_type"></option></template></select></div>
+          <div x-show="form.sport === 'bike'"><label class="label">Tipologia</label>
+            <select class="input" x-model="form.workout_type"><option value="">–</option><template x-for="o in BIKE_TYPES"><option :value="o" x-text="o" :selected="o === form.workout_type"></option></template></select></div>
+          <div x-show="form.sport === 'swim'"><label class="label">Stile prevalente</label>
+            <select class="input" x-model="form.swim_style"><option value="">–</option><template x-for="o in SWIM_STYLES"><option :value="o" x-text="o" :selected="o === form.swim_style"></option></template></select></div>
+          <div x-show="form.sport === 'swim'"><label class="label">Vasca</label>
+            <select class="input" x-model="form.pool_length"><option value="">–</option><template x-for="o in POOLS"><option :value="o" x-text="o" :selected="o === form.pool_length"></option></template></select></div>
+          <div x-show="form.sport === 'gym'"><label class="label">Focus</label>
+            <select class="input" x-model="form.gym_focus"><option value="">–</option><template x-for="o in GYM_FOCUS"><option :value="o" x-text="o" :selected="o === form.gym_focus"></option></template></select></div>
+          <div x-show="form.sport === 'run' || form.sport === 'bike'"><label class="label">Dislivello + (m)</label><input type="number" min="0" class="input" x-model="form.elevation_m"></div>
+          <div x-show="form.sport === 'bike'"><label class="label">Potenza media (W, opz.)</label><input type="number" min="0" class="input" x-model="form.avg_power_w"></div>
+          <div x-show="form.sport !== 'gym'"><label class="label">FC media</label><input type="number" min="30" max="250" class="input" x-model="form.avg_hr"></div>
+          <div x-show="form.sport !== 'gym'"><label class="label">FC max</label><input type="number" min="30" max="250" class="input" x-model="form.max_hr"></div>
+          <div><label class="label">Fatica percepita RPE (1-10)</label><input type="number" min="1" max="10" class="input" x-model="form.rpe"></div>
+        </div>
+        <div class="text-sm muted" x-show="livePace()" x-text="livePace()"></div>
+
+        <div x-show="form.sport === 'gym'" class="space-y-2">
+          <div class="flex items-center"><span class="label mr-auto">Esercizi</span><button type="button" class="btn btn-sm" @click="form.exercises.push({name:'', sets:'', reps:'', weight_kg:''})">＋ Esercizio</button></div>
+          <template x-for="(ex, i) in form.exercises" :key="i">
+            <div class="grid grid-cols-12 gap-2">
+              <input class="input col-span-5" placeholder="Esercizio (es. Squat)" x-model="ex.name">
+              <input class="input col-span-2" type="number" min="0" placeholder="Serie" x-model="ex.sets">
+              <input class="input col-span-2" type="number" min="0" placeholder="Rip." x-model="ex.reps">
+              <input class="input col-span-2" type="number" min="0" step="any" placeholder="kg" x-model="ex.weight_kg">
+              <button type="button" class="btn btn-sm btn-danger col-span-1 justify-center" @click="form.exercises.splice(i, 1)">✕</button>
+            </div>
+          </template>
+        </div>
+
+        <div><label class="label">Sensazioni / note</label><textarea class="input" rows="2" x-model="form.notes"></textarea></div>
+        <div class="flex justify-end gap-2"><button type="button" class="btn" @click="form = null">Annulla</button><button class="btn btn-primary">Salva</button></div>
+      </form>
+    </template>
+  </div>
+</div>
+
+<!-- ============ MODALE SESSIONE PIANIFICATA ============ -->
+<div x-show="plannedForm" x-cloak class="fixed inset-0 z-40 modal-backdrop flex items-start justify-center p-4 overflow-y-auto" @keydown.escape.window="plannedForm = null">
+  <div class="card w-full max-w-2xl p-5 mt-8" @click.outside="plannedForm = null" x-show="plannedForm">
+    <template x-if="plannedForm">
+      <form class="space-y-3" @submit.prevent="savePlanned()">
+        <h2 class="text-lg font-bold" x-text="plannedForm.id ? 'Modifica sessione' : 'Nuova sessione pianificata'"></h2>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="label">Data</label><input type="date" class="input" x-model="plannedForm.date" required></div>
+          <div><label class="label">Disciplina</label><select class="input" x-model="plannedForm.sport"><template x-for="sp in sportKeys"><option :value="sp" x-text="SPORTS[sp].label" :selected="sp === plannedForm.sport"></option></template></select></div>
+          <div class="col-span-2"><label class="label">Titolo</label><input class="input" x-model="plannedForm.title" required></div>
+          <div><label class="label">Durata (min)</label><input type="number" min="0" class="input" x-model="plannedForm.target_duration_min"></div>
+          <div><label class="label">Distanza (km)</label><input type="number" min="0" step="any" class="input" x-model="plannedForm.target_distance_km"></div>
+          <div class="col-span-2"><label class="label">Intensità</label><select class="input" x-model="plannedForm.intensity"><option value="">–</option><option>recupero</option><option>facile</option><option>medio</option><option>intenso</option></select></div>
+        </div>
+        <div x-show="plannedForm.sport === 'gym'">
+          <div class="flex items-center mb-1"><label class="label mb-0 mr-auto">Esercizi</label><button type="button" class="btn btn-sm" @click="addFormExercise()">＋ Esercizio</button></div>
+          <div class="grid gap-1 text-xs">
+            <div class="grid grid-cols-[1fr_3rem_4.5rem_7rem_4.5rem_1.5rem] gap-1 muted px-1" x-show="plannedForm.exercises.length"><span>Nome</span><span>Serie</span><span>Rip.</span><span>Carico</span><span>Recupero</span><span></span></div>
+            <template x-for="(e, i) in plannedForm.exercises" :key="i">
+              <div class="space-y-1">
+                <div class="grid grid-cols-[1fr_3rem_4.5rem_7rem_4.5rem_1.5rem] gap-1">
+                  <input class="input py-1 text-xs" x-model="e.name" placeholder="Esercizio" :title="e.name">
+                  <input class="input py-1 text-xs" type="number" min="0" x-model="e.sets" title="Serie">
+                  <input class="input py-1 text-xs" x-model="e.reps" title="Ripetizioni (es. 8, 8-10, 45 s)">
+                  <input class="input py-1 text-xs" x-model="e.load" :title="e.load || 'Carico (es. 60 kg, RPE 7)'">
+                  <input class="input py-1 text-xs" x-model="e.rest" title="Recupero (es. 90 s, 2')">
+                  <button type="button" class="btn btn-sm btn-danger px-1" @click="plannedForm.exercises.splice(i, 1)">✕</button>
+                </div>
+                <input class="input py-1 text-xs" x-model="e.notes" placeholder="Note di esecuzione (facoltative)">
+              </div>
+            </template>
+          </div>
+        </div>
+        <div x-show="plannedForm.sport !== 'gym'">
+          <div class="flex items-center mb-1"><label class="label mb-0 mr-auto">Fasi della seduta</label><button type="button" class="btn btn-sm" @click="addFormBlock()">＋ Fase</button></div>
+          <div class="grid gap-2 text-xs">
+            <template x-for="(b, i) in plannedForm.blocks" :key="i">
+              <div class="rounded-lg p-2 surface-2 space-y-1">
+                <div class="grid grid-cols-[8rem_1fr_1.5rem] gap-1">
+                  <input class="input py-1 text-xs" x-model="b.phase" list="phaseList" placeholder="Fase">
+                  <input class="input py-1 text-xs" x-model="b.description" placeholder="Es. 6 × 1000 m, recupero 2' di corsetta">
+                  <button type="button" class="btn btn-sm btn-danger px-1" @click="plannedForm.blocks.splice(i, 1)">✕</button>
+                </div>
+                <div class="grid grid-cols-3 gap-1">
+                  <input class="input py-1 text-xs" type="number" min="0" x-model="b.duration_min" placeholder="min" title="Durata (minuti)">
+                  <input class="input py-1 text-xs" type="number" min="0" step="any" x-model="b.distance_km" placeholder="km" title="Distanza (km)">
+                  <input class="input py-1 text-xs" x-model="b.target" placeholder="Passo / zona (4:50/km, Z2)">
+                </div>
+              </div>
+            </template>
+          </div>
+          <datalist id="phaseList"><option>Riscaldamento</option><option>Parte centrale</option><option>Ripetute</option><option>Tecnica</option><option>Defaticamento</option></datalist>
+        </div>
+        <div><label class="label">Note</label><textarea class="input" rows="2" x-model="plannedForm.description" placeholder="Obiettivo della seduta, avvertenze…"></textarea></div>
+        <div class="flex justify-end gap-2"><button type="button" class="btn" @click="plannedForm = null">Annulla</button><button class="btn btn-primary">Salva</button></div>
+      </form>
+    </template>
+  </div>
+</div>
+
+<!-- ============ MODALE DETTAGLIO SEDUTA ============ -->
+<div x-show="sessionView" x-cloak class="fixed inset-0 z-40 modal-backdrop flex items-start justify-center p-4 overflow-y-auto" @keydown.escape.window="sessionView = null">
+  <div class="card w-full max-w-2xl mt-8 overflow-hidden" @click.outside="sessionView = null" x-show="sessionView">
+    <template x-if="sessionView">
+      <div>
+        <div class="p-5 pb-3" :style="'border-top: 6px solid var(--' + sessionView.sport + ')'">
+          <div class="flex items-start gap-2">
+            <div class="flex-1">
+              <div class="text-xs muted uppercase tracking-wide" x-text="SPORTS[sessionView.sport].label + ' · ' + fmtDate(sessionView.date, true)"></div>
+              <h2 class="text-xl font-bold" x-text="(sessionView.completed ? '✅ ' : '') + sessionView.title"></h2>
+              <div class="flex flex-wrap gap-2 mt-2 text-sm">
+                <span class="chip" x-show="sessionView.intensity" :class="intensityClass(sessionView.intensity)" x-text="sessionView.intensity"></span>
+                <span class="chip" x-show="sessionView.target_duration_min" x-text="'⏱ ' + sessionView.target_duration_min + ' min'"></span>
+                <span class="chip" x-show="sessionView.target_distance_km" x-text="'📏 ' + fmtDist(sessionView.sport, sessionView.target_distance_km)"></span>
+              </div>
+            </div>
+            <button class="btn btn-sm" @click="sessionView = null">✕</button>
+          </div>
+        </div>
+        <div class="px-5 pb-4" x-html="sessionHtml(sessionView) || '<div class=&quot;muted text-sm&quot;>Nessun dettaglio. Usa ✎ Modifica per aggiungere esercizi o fasi.</div>'"></div>
+        <div class="px-5 py-3 border-t border-token flex flex-wrap gap-2">
+          <button class="btn btn-sm btn-primary" @click="sessionAction('toggle')" x-text="sessionView.completed ? 'Riapri' : '✓ Fatto'"></button>
+          <button class="btn btn-sm" x-show="!sessionView.completed && sessionView.date >= todayIso()" @click="sessionAction('adapt')">🔄 Adatta con il coach</button>
+          <button class="btn btn-sm" @click="sessionAction('edit')">✎ Modifica</button>
+          <button class="btn btn-sm btn-danger ml-auto" @click="sessionAction('delete')">Elimina</button>
+        </div>
+      </div>
+    </template>
+  </div>
+</div>
+
+<!-- ============ MODALE OBIETTIVO ============ -->
+<div x-show="goalForm" x-cloak class="fixed inset-0 z-40 modal-backdrop flex items-start justify-center p-4" @keydown.escape.window="goalForm = null">
+  <div class="card w-full max-w-lg p-5 mt-16" @click.outside="goalForm = null" x-show="goalForm">
+    <template x-if="goalForm">
+      <form class="space-y-3" @submit.prevent="saveGoal()">
+        <h2 class="text-lg font-bold">Obiettivo gara</h2>
+        <div><label class="label">Tipo di gara</label><select class="input" x-model="goalForm.goal_type"><template x-for="t in goalTypes"><option :value="t.key" x-text="t.label" :selected="t.key === goalForm.goal_type"></option></template></select></div>
+        <div><label class="label">Nome</label><input class="input" x-model="goalForm.name" placeholder="Es. Maratona di Milano" required></div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="label">Data gara</label><input type="date" class="input" x-model="goalForm.race_date" required></div>
+          <div><label class="label">Tempo obiettivo</label><input class="input" x-model="goalForm.target_time" placeholder="3:45:00"></div>
+        </div>
+        <div><label class="label">Note</label><textarea class="input" rows="2" x-model="goalForm.notes"></textarea></div>
+        <label class="flex items-center gap-2 text-sm"><input type="checkbox" x-model="goalForm.active"> Obiettivo attivo</label>
+        <div class="flex justify-end gap-2"><button type="button" class="btn" @click="goalForm = null">Annulla</button><button class="btn btn-primary">Salva</button></div>
+      </form>
+    </template>
+  </div>
+</div>
+
+<!-- ============ MODALE ANTEPRIMA SCHEDA AI ============ -->
+<div x-show="planDraft" x-cloak class="fixed inset-0 z-40 modal-backdrop flex items-start justify-center p-4 overflow-y-auto">
+  <div class="card w-full max-w-3xl p-5 mt-8" x-show="planDraft">
+    <template x-if="planDraft">
+      <div class="space-y-3">
+        <div class="flex items-start gap-2">
+          <div class="flex-1"><h2 class="text-lg font-bold" x-text="planDraft.title"></h2><div class="text-sm muted" x-text="planDraft.goal"></div></div>
+          <button class="btn btn-sm" @click="planDraft = null">✕</button>
+        </div>
+        <p class="text-sm" x-text="planDraft.summary"></p>
+        <div class="space-y-4">
+          <template x-for="g in planWeeks(planDraft)" :key="g.w ? g.w.week : 'all'">
+            <div class="space-y-2">
+              <div x-show="g.w && planDraft.weeks.length > 1" class="border-b border-token pb-1">
+                <div class="font-semibold text-sm" x-text="g.w ? 'Settimana ' + g.w.week + (g.w.phase ? ' · ' + g.w.phase : '') + ' — ' + fmtDate(g.w.start_date, true) + ' → ' + fmtDate(g.w.end_date, true) + (weekHours(g.sessions) ? ' · ' + weekHours(g.sessions) : '') : ''"></div>
+                <div class="text-xs muted" x-text="g.w?.focus"></div>
+              </div>
+              <template x-for="(s, i) in g.sessions" :key="i">
+                <div class="rounded-lg p-3 surface-2" :style="'border-left: 4px solid var(--' + s.sport + ')'">
+                  <div class="flex flex-wrap items-center gap-2 text-sm">
+                    <span class="font-semibold" x-text="fmtDate(s.date, true)"></span>
+                    <span x-text="SPORTS[s.sport].label"></span>
+                    <span class="font-semibold" x-text="'· ' + s.title"></span>
+                    <span class="chip" :class="intensityClass(s.intensity)" x-text="s.intensity"></span>
+                    <span class="muted" x-text="planTarget(s)"></span>
+                    <button class="btn btn-sm btn-danger ml-auto" @click="removeDraftSession(s)" title="Rimuovi">✕</button>
+                  </div>
+                  <div class="mt-2" x-html="sessionHtml(s)"></div>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+        <div class="flex justify-end gap-2"><button class="btn" @click="planDraft = null">Scarta</button><button class="btn btn-primary" @click="savePlanDraft()">💾 Salva nel calendario</button></div>
+      </div>
+    </template>
+  </div>
+</div>
+
+<!-- ============ MODALE RICHIESTA ADATTAMENTO ============ -->
+<div x-show="adaptForm" x-cloak class="fixed inset-0 z-40 modal-backdrop flex items-start justify-center p-4 overflow-y-auto">
+  <div class="card w-full max-w-lg p-5 mt-16" x-show="adaptForm">
+    <template x-if="adaptForm">
+      <form class="space-y-3" @submit.prevent="requestAdapt()">
+        <div class="flex items-center"><h2 class="text-lg font-bold mr-auto">🔄 Adatta con il coach</h2><button type="button" class="btn btn-sm" @click="adaptForm = null">✕</button></div>
+        <div class="text-sm muted" x-show="adaptForm.session" x-text="adaptForm.session ? 'Sessione: ' + fmtDate(adaptForm.session.date, true) + ' · ' + SPORTS[adaptForm.session.sport].label + ' — ' + adaptForm.session.title : ''"></div>
+        <div class="text-sm muted" x-show="!adaptForm.session">Il coach rivede le sessioni pianificate dei prossimi giorni.</div>
+        <textarea class="input" rows="4" x-model="adaptForm.request" placeholder="Come ti senti? Es. ho dormito 5 ore, gambe pesanti dal lungo · polpaccio un po' indolenzito · giovedì ho solo 30 minuti · mi sento in gran forma"></textarea>
+        <div class="flex flex-wrap gap-1">
+          <template x-for="s in ['Sono stanco, gambe pesanti', 'Ho poco tempo', 'Mi sento in gran forma', 'Leggero fastidio al ginocchio', 'Spostala a domani']" :key="s">
+            <button type="button" class="chip" @click="adaptForm.request = adaptForm.request ? adaptForm.request + ', ' + s.toLowerCase() : s" x-text="s"></button>
+          </template>
+        </div>
+        <div class="flex items-center gap-2" x-show="!adaptForm.session">
+          <label class="label mb-0">Giorni da rivedere</label>
+          <select class="input" style="width:auto" x-model.number="adaptForm.days_ahead"><option value="3">3</option><option value="7">7</option><option value="14">14</option></select>
+        </div>
+        <div class="flex justify-end gap-2"><button type="button" class="btn" @click="adaptForm = null">Annulla</button>
+          <button class="btn btn-primary" :disabled="adaptLoading || !adaptForm.request.trim()" x-text="adaptLoading ? 'Il coach ci sta pensando…' : 'Proponi modifiche'"></button></div>
+      </form>
+    </template>
+  </div>
+</div>
+
+<!-- ============ MODALE MODIFICHE PROPOSTE ============ -->
+<div x-show="adaptation" x-cloak class="fixed inset-0 z-40 modal-backdrop flex items-start justify-center p-4 overflow-y-auto">
+  <div class="card w-full max-w-2xl p-5 mt-8" x-show="adaptation">
+    <template x-if="adaptation">
+      <div class="space-y-3">
+        <div class="flex items-center"><h2 class="text-lg font-bold mr-auto">🔄 Modifiche proposte dal coach</h2><button class="btn btn-sm" @click="adaptation = null">✕</button></div>
+        <p class="text-sm" x-text="adaptation.summary"></p>
+        <template x-for="(c, i) in adaptation.changes" :key="i">
+          <label class="flex gap-3 rounded-lg p-3 surface-2 cursor-pointer" :style="'border-left: 4px solid var(--' + (changeAfter(c).sport || 'run') + ')'" :class="!c.selected && 'opacity-50'">
+            <input type="checkbox" x-model="c.selected" class="mt-1">
+            <div class="flex-1 text-sm space-y-1">
+              <div class="font-semibold" x-text="{ modify: '✏️ Modifica', delete: '🗑 Elimina', add: '➕ Aggiungi' }[c.action]"></div>
+              <div x-show="c.before" class="muted" :class="c.action !== 'add' && 'line-through'" x-text="c.before ? fmtDate(c.before.date, true) + ' · ' + SPORTS[c.before.sport].label + ' — ' + c.before.title + (planTarget(c.before) ? ' (' + planTarget(c.before) + ')' : '') : ''"></div>
+              <div x-show="c.action !== 'delete'" class="font-semibold" x-text="c.action !== 'delete' ? '→ ' + fmtDate(changeAfter(c).date, true) + ' · ' + SPORTS[changeAfter(c).sport].label + ' — ' + changeAfter(c).title + (planTarget(changeAfter(c)) ? ' (' + planTarget(changeAfter(c)) + ')' : '') : ''"></div>
+              <div x-show="c.action !== 'delete'" class="text-xs" x-html="c.action !== 'delete' ? sessionHtml(changeAfter(c)) : ''"></div>
+              <div class="text-xs italic" x-text="c.reason"></div>
+            </div>
+          </label>
+        </template>
+        <div class="flex justify-end gap-2"><button class="btn" @click="adaptation = null">Lascia com'è</button>
+          <button class="btn btn-primary" :disabled="!adaptation.changes.some(c => c.selected)" @click="applyAdaptation()">✅ Applica al calendario</button></div>
+      </div>
+    </template>
+  </div>
+</div>
+
+<!-- ============ MODALE CONFRONTO SCHEDE ============ -->
+<div x-show="planCompare" x-cloak class="fixed inset-0 z-40 modal-backdrop flex items-start justify-center p-4 overflow-y-auto">
+  <div class="card w-full max-w-6xl p-5 mt-8" x-show="planCompare">
+    <template x-if="planCompare">
+      <div class="space-y-3">
+        <div class="flex items-center"><h2 class="text-lg font-bold mr-auto" x-text="'⚖️ Confronto schede: ' + planCompare.question"></h2><button class="btn btn-sm" @click="planCompare = null">✕</button></div>
+        <div class="grid lg:grid-cols-2 gap-3">
+          <template x-for="(ans, p) in planCompare.answers" :key="p">
+            <div class="rounded-xl p-3 surface-2 space-y-2" :style="planCompare.winner === p ? 'outline: 2px solid var(--good)' : ''">
+              <div class="flex items-center gap-2 text-sm font-semibold">
+                <span x-text="providerLabel(p) + ' · ' + ans.model"></span><span class="muted font-normal" x-text="ans.seconds + ' s'"></span>
+              </div>
+              <div x-show="!ans.ok" class="status-bad text-sm" x-text="'⚠️ ' + ans.error"></div>
+              <template x-if="ans.ok">
+                <div class="space-y-2">
+                  <div class="font-semibold" x-text="ans.result.title"></div>
+                  <p class="text-sm muted" x-text="ans.result.summary"></p>
+                  <template x-for="(sx, i) in ans.result.sessions" :key="i">
+                    <div class="rounded-lg p-2 text-sm" style="background: var(--surface)" :style="'border-left: 4px solid var(--' + sx.sport + ')'">
+                      <div><b x-text="fmtDate(sx.date, true)"></b> · <span x-text="SPORTS[sx.sport].label + ' — ' + sx.title"></span> <span class="muted" x-text="'(' + sx.intensity + (planTarget(sx) ? ', ' + planTarget(sx) : '') + ')'"></span></div>
+                      <div class="text-xs muted whitespace-pre-line" x-text="sx.description"></div>
+                    </div>
+                  </template>
+                  <div class="flex gap-2">
+                    <button class="btn btn-sm" @click="voteCompare(planCompare, p)" x-text="planCompare.winner === p ? '🏆 Migliore' : '👍 Migliore'"></button>
+                    <button class="btn btn-sm btn-primary" @click="planDraft = ans.result; planCompare = null">Usa questa →</button>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+      </div>
+    </template>
+  </div>
+</div>
+
+<!-- Toast -->
+<div x-show="toast" x-cloak x-transition class="fixed bottom-4 right-4 z-50 card px-4 py-3 text-sm shadow-lg max-w-sm" :class="toast?.error && 'status-bad'" x-text="toast?.text"></div>
+
+<!-- Schermata spento -->
+<div x-show="isOff" x-cloak class="fixed inset-0 z-50 flex items-center justify-center" style="background: var(--bg)">
+  <div class="text-center"><div class="text-5xl mb-3">👋</div><div class="text-xl font-bold">Training Hub è stato spento</div><div class="muted mt-1">Puoi chiudere questa finestra. Per riaprire usa l'icona sul Desktop.</div></div>
+</div>
+</body>
+</html>

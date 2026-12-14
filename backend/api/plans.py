@@ -1,7 +1,7 @@
 """Endpoint REST: obiettivi gara, piani e sessioni pianificate."""
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
@@ -15,6 +15,7 @@ from backend.schemas import (
     TrainingPlanIn,
     TrainingPlanOut,
 )
+from backend.services import plan_notify
 from backend.services.plans import save_plan
 
 router = APIRouter(prefix="/api", tags=["plans"])
@@ -117,8 +118,20 @@ def list_plans(db: Session = Depends(get_db)):
 
 
 @router.post("/plans", response_model=TrainingPlanOut, status_code=201)
-def create_plan(data: TrainingPlanIn, db: Session = Depends(get_db)):
-    return save_plan(db, data)
+def create_plan(data: TrainingPlanIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    plan = save_plan(db, data)
+    # Settimana corrente e successiva nella chat del bot: consultabili anche ad app spenta
+    background.add_task(plan_notify.send_weeks_safe, f"📋 Nuovo piano salvato: «{plan.title}».")
+    return plan
+
+
+@router.post("/plans/send-telegram")
+async def send_plan_telegram():
+    """Rimanda su Telegram la settimana corrente e la successiva."""
+    if not plan_notify.ready():
+        raise HTTPException(400, "Bot Telegram non attivo: controlla TELEGRAM_TOKEN e TELEGRAM_CHAT_ID nel .env")
+    await plan_notify.send_weeks()
+    return {"sent": True}
 
 
 @router.delete("/plans/{plan_id}", status_code=204)

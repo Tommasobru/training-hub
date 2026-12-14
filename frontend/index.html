@@ -27,7 +27,7 @@
     </div>
     <nav class="flex flex-wrap gap-1">
       <template x-for="t in tabs" :key="t.id">
-        <button class="tab" :class="tab === t.id && 'active'" @click="go(t.id)" x-text="t.label"></button>
+        <button class="tab" :class="tab === t.id && 'active'" @click="go(t.id)"><span x-text="t.label"></span><span x-show="t.id === 'diary' && diaryPending()" class="ml-1 text-xs font-bold" style="color: var(--accent)" x-text="'(' + diaryPending() + ')'"></span></button>
       </template>
     </nav>
     <div class="ml-auto flex items-center gap-2">
@@ -186,6 +186,104 @@
     </div>
   </section>
 
+  <!-- ============ DIARIO TELEGRAM ============ -->
+  <section x-show="tab === 'diary'" x-cloak>
+    <div class="flex flex-wrap items-center gap-2 mb-2">
+      <h1 class="text-xl font-bold mr-auto">Diario Telegram</h1>
+      <span class="text-xs muted" x-show="diary?.status?.last_sync" x-text="'Ultima sincronizzazione: ' + new Date(diary?.status?.last_sync).toLocaleString('it-IT')"></span>
+      <button class="btn btn-primary" :disabled="diarySyncing" @click="syncDiary()" x-text="diarySyncing ? '⏳ Leggo la chat ed elaboro…' : '🔄 Sincronizza Telegram'"></button>
+    </div>
+    <p class="text-sm muted mb-4">Durante l'allenamento scrivi al bot come ti viene («inizio palestra», «squat 8 60kg», «8 65», «+1», «fine»), anche con l'app spenta.
+      Qui l'agente rielabora i messaggi di ogni giornata: controlla, correggi e salva.</p>
+
+    <template x-if="diary && !diary.status.configured">
+      <div class="card p-4 text-sm mb-4">Il bot Telegram non è configurato: imposta <code>TELEGRAM_TOKEN</code> e <code>TELEGRAM_CHAT_ID</code> nel file <code>.env</code> e riavvia l'app.</div>
+    </template>
+    <div class="text-xs muted mb-4" x-show="diary?.status?.configured">⏳ Con l'app spenta Telegram conserva i messaggi per 24 ore: alla riaccensione il bot li recupera in automatico. Riaccendi l'app almeno una volta al giorno.
+      I messaggi eliminati in Telegram non vengono rilevati: escludili qui con ✕ o scrivi «annulla» al bot.</div>
+
+    <div class="space-y-4">
+      <template x-for="d in diary?.days || []" :key="d.day">
+        <div class="card p-4">
+          <div class="flex flex-wrap items-center gap-2 mb-3">
+            <h2 class="font-bold mr-auto" x-text="d.weekday + ' ' + fmtDate(d.day)"></h2>
+            <span class="chip" x-show="d.draft?.provider" x-text="d.draft?.provider === 'none' ? 'senza AI' : 'AI: ' + d.draft?.provider"></span>
+            <button class="btn btn-sm" :disabled="diaryBusy === d.day" @click="rebuildDay(d)" x-text="diaryBusy === d.day ? '⏳…' : '🔁 Rielabora'"></button>
+            <button class="btn btn-sm btn-danger" :disabled="diaryBusy === d.day" @click="discardDay(d)">🗑 Scarta giorno</button>
+            <button class="btn btn-sm btn-primary" :disabled="diaryBusy === d.day || !d.draft || d.draft.stale" @click="confirmDay(d)">✅ Salva allenamenti</button>
+          </div>
+          <div class="grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-4">
+            <!-- messaggi originali -->
+            <div>
+              <div class="label mb-1">Messaggi scritti al bot</div>
+              <div class="space-y-1 text-sm">
+                <template x-for="m in d.messages" :key="m.id">
+                  <div class="flex items-start gap-2 rounded-lg px-2 py-1 surface-2" :class="(m.status === 'skipped' || m.note) && 'opacity-60'">
+                    <span class="muted text-xs mt-0.5 shrink-0" x-text="m.time"></span>
+                    <div class="flex-1 min-w-0">
+                      <div class="whitespace-pre-line break-words" :class="m.status === 'skipped' && 'line-through'" x-text="m.text"></div>
+                      <div class="text-xs muted" x-show="m.note || m.edited" x-text="[m.edited ? 'modificato' : '', m.note].filter(Boolean).join(' · ')"></div>
+                    </div>
+                    <button class="btn btn-sm shrink-0" :title="m.status === 'skipped' ? 'Rimetti' : 'Escludi dall\'elaborazione'" @click="skipMsg(m, m.status !== 'skipped')" x-text="m.status === 'skipped' ? '↩︎' : '✕'"></button>
+                  </div>
+                </template>
+              </div>
+            </div>
+            <!-- proposta dell'agente, modificabile -->
+            <div class="space-y-3">
+              <div class="label">Allenamenti ricostruiti (modificabili)</div>
+              <div class="text-sm status-bad" x-show="!d.draft">Proposta non ancora pronta: premi «Rielabora».</div>
+              <div class="text-sm status-bad" x-show="d.draft?.stale">I messaggi sono cambiati: premi «Rielabora» prima di salvare.</div>
+              <div class="text-sm" x-show="d.draft?.comments" x-text="'💬 ' + d.draft?.comments"></div>
+              <template x-for="warn in d.draft?.warnings || []"><div class="text-sm">⚠️ <span x-text="warn"></span></div></template>
+              <template x-for="(f, wi) in d.edit" :key="wi">
+                <div class="rounded-lg p-3 border border-token space-y-2" :style="'border-left: 4px solid var(--' + f.sport + ')'">
+                  <div class="flex flex-wrap items-center gap-1">
+                    <template x-for="sp in sportKeys" :key="sp">
+                      <button type="button" class="chip" :class="f.sport === sp && 'active'" @click="f.sport = sp"><span class="dot" :class="'dot-' + sp"></span><span x-text="SPORTS[sp].label"></span></button>
+                    </template>
+                    <button type="button" class="btn btn-sm btn-danger ml-auto" title="Togli questo allenamento" @click="d.edit.splice(wi, 1)">✕</button>
+                  </div>
+                  <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+                    <div><label class="label">Data</label><input type="date" class="input" x-model="f.date"></div>
+                    <div><label class="label">Tempo (hh:mm:ss)</label><input class="input" x-model="f.duration" placeholder="1:00:00"></div>
+                    <div x-show="f.sport !== 'gym'"><label class="label" x-text="f.sport === 'swim' ? 'Distanza (m)' : 'Distanza (km)'"></label><input type="number" step="any" min="0" class="input" x-model="f.distance"></div>
+                    <div x-show="f.sport === 'gym'"><label class="label">Focus</label>
+                      <select class="input" x-model="f.gym_focus"><option value="">–</option><template x-for="o in GYM_FOCUS"><option :value="o" x-text="o" :selected="o === f.gym_focus"></option></template></select></div>
+                    <div><label class="label">RPE (1-10)</label><input type="number" min="1" max="10" class="input" x-model="f.rpe"></div>
+                  </div>
+                  <div x-show="f.sport === 'gym'" class="space-y-1">
+                    <div class="grid grid-cols-12 gap-1 text-xs muted px-1"><span class="col-span-4">Esercizio</span><span class="col-span-2">Serie</span><span class="col-span-2">Rip.</span><span class="col-span-2">kg</span><span class="col-span-2"></span></div>
+                    <template x-for="(ex, i) in f.exercises" :key="i">
+                      <div class="grid grid-cols-12 gap-1">
+                        <input class="input col-span-4" x-model="ex.name" placeholder="Esercizio">
+                        <input class="input col-span-2" type="number" min="0" x-model="ex.sets">
+                        <input class="input col-span-2" type="number" min="0" x-model="ex.reps">
+                        <input class="input col-span-2" type="number" min="0" step="any" x-model="ex.weight_kg">
+                        <div class="col-span-2 flex gap-1">
+                          <button type="button" class="btn btn-sm px-1" title="Sposta su" :disabled="i === 0" @click="f.exercises.splice(i - 1, 0, f.exercises.splice(i, 1)[0])">↑</button>
+                          <button type="button" class="btn btn-sm btn-danger px-1" @click="f.exercises.splice(i, 1)">✕</button>
+                        </div>
+                      </div>
+                    </template>
+                    <button type="button" class="btn btn-sm" @click="f.exercises.push({ name: '', sets: '', reps: '', weight_kg: '', notes: null })">＋ Esercizio</button>
+                    <div class="text-xs muted" x-show="draftTonnage(f)" x-text="'Tonnellaggio: ' + fmtNum(draftTonnage(f)) + ' kg'"></div>
+                  </div>
+                  <div><label class="label">Note</label><textarea class="input" rows="1" x-model="f.notes"></textarea></div>
+                </div>
+              </template>
+              <div class="flex gap-2">
+                <button class="btn btn-sm" @click="d.edit.push(blankDraftWorkout(d.day, 'gym'))">＋ Palestra</button>
+                <button class="btn btn-sm" @click="d.edit.push(blankDraftWorkout(d.day, 'run'))">＋ Altro allenamento</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+      <div class="card p-8 text-center muted" x-show="diary && !diary.days.length">Nessun messaggio da elaborare. Premi «Sincronizza Telegram» dopo esserti allenato.</div>
+    </div>
+  </section>
+
   <!-- ============ PIANO / CALENDARIO ============ -->
   <section x-show="tab === 'plan'" x-cloak>
     <div class="flex flex-wrap items-center gap-2 mb-4">
@@ -195,6 +293,7 @@
       <button class="btn btn-sm" @click="shiftWeek(1)">▶</button>
       <button class="btn btn-sm" @click="weekStart = monday(new Date()); loadPlan()">Oggi</button>
       <button class="btn btn-sm" @click="openAdapt()" title="Racconta al coach come ti senti: adatta i prossimi allenamenti">🔄 Adatta con il coach</button>
+      <button class="btn btn-sm" @click="sendPlanTelegram()" title="Manda nella chat del bot la settimana in corso e la successiva">📤 Invia a Telegram</button>
       <button class="btn btn-primary btn-sm" @click="openPlannedForm()">＋ Sessione</button>
     </div>
     <div class="grid grid-cols-1 md:grid-cols-7 gap-2">
@@ -522,6 +621,14 @@
         </div>
 
         <div><label class="label">Sensazioni / note</label><textarea class="input" rows="2" x-model="form.notes"></textarea></div>
+        <details x-show="form.diary?.length" class="text-sm">
+          <summary class="cursor-pointer muted" x-text="'📝 Messaggi Telegram da cui è nato (' + (form.diary?.length || 0) + ')'"></summary>
+          <div class="mt-1 space-y-1">
+            <template x-for="m in form.diary || []" :key="m.id">
+              <div class="rounded px-2 py-1 surface-2" :class="m.status === 'discarded' && 'line-through opacity-60'"><span class="muted text-xs" x-text="m.time + ' '"></span><span x-text="m.text"></span></div>
+            </template>
+          </div>
+        </details>
         <div class="flex justify-end gap-2"><button type="button" class="btn" @click="form = null">Annulla</button><button class="btn btn-primary">Salva</button></div>
       </form>
     </template>

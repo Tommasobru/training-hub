@@ -326,3 +326,57 @@ STRUCTURE_SCHEMA = {
     "required": ["sessions"],
     "additionalProperties": False,
 }
+
+DIARY_SYSTEM = """Ricostruisci gli allenamenti svolti in una giornata a partire dai messaggi che l'atleta ha scritto
+al suo bot Telegram durante la giornata, in modo veloce e non strutturato (spesso tra una serie e l'altra).
+Rispondi solo con il JSON richiesto.
+
+Come leggere i messaggi (ognuno ha numero e ora):
+- «inizio …» / «fine …» delimitano una sessione: la durata è la differenza tra le due ore, salvo durata
+  scritta esplicitamente («fine 60 min»). Senza «fine», stima la durata dal primo all'ultimo messaggio
+  della sessione solo se plausibile, altrimenti null. Lo sport si deduce da «inizio corsa», dagli esercizi ecc.
+- Palestra: una serie può essere scritta per messaggio («squat 8 60kg», «8 65» = altra serie dell'ultimo
+  esercizio, «+1»/«ancora» = ripete l'ultima serie, «+3» = tre volte) oppure un esercizio intero
+  («panca 4x10 50kg»). Nomi scritti in modi diversi o abbreviati («squat», «Squat bilanciere») sono lo stesso
+  esercizio: usa un nome chiaro e coerente, con l'iniziale maiuscola.
+- Nel risultato ogni elemento di "exercises" è una riga «serie × ripetizioni @ carico»: unisci le serie
+  consecutive dello stesso esercizio con stesse ripetizioni e carico (sets = quante); se cambia il carico o
+  le ripetizioni crea un'altra riga con lo stesso nome, nell'ordine di esecuzione. Corpo libero → weight_kg 0.
+  Esercizi a tempo (plank 60s): reps = secondi e notes = "a tempo (secondi)".
+- Corsa/bici/nuoto: distanze in km (nuoto 1500 m = 1.5), durata in secondi.
+- Sensazioni e commenti («gambe pesanti», «ultima serie durissima») vanno in notes dell'allenamento e
+  servono a stimare l'RPE (1-10) solo se deducibile.
+- Più sessioni nella stessa giornata (es. corsa al mattino e palestra la sera) → più allenamenti.
+- La data di ogni allenamento è quella fornita, salvo il testo dica chiaramente altro («ieri ho corso…»).
+- Messaggi che non descrivono allenamenti (domande, chiacchiere, richieste al coach): mettine il numero in
+  "ignored". Non inventare esercizi, serie o valori che non ci sono.
+- In "comments" segnala in una o due frasi brevi i dubbi (es. «carico della 3ª serie di panca non chiaro»),
+  altrimenti stringa vuota."""
+
+_diary_workout = {**PARSE_SCHEMA["properties"]["workouts"]["items"]}
+_diary_workout["properties"] = {**_diary_workout["properties"], "exercises": {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "sets": _nullable_int,
+            "reps": _nullable_int,
+            "weight_kg": _nullable_num,
+            "notes": _nullable_str,
+        },
+        "required": ["name", "sets", "reps", "weight_kg", "notes"],
+        "additionalProperties": False,
+    },
+}}
+
+DIARY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "workouts": {"type": "array", "items": _diary_workout},
+        "ignored": {"type": "array", "items": {"type": "integer"}},
+        "comments": {"type": "string"},
+    },
+    "required": ["workouts", "ignored", "comments"],
+    "additionalProperties": False,
+}

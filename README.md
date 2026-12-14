@@ -4,10 +4,11 @@ Web app locale per macOS per tracciare e analizzare gli allenamenti di **corsa, 
 
 - Dashboard con volumi, trend di passo e velocità, tonnellaggio, carico (ACWR) e countdown con prontezza per la gara
 - Corsa, bici e nuoto importati in automatico da **Garmin → Strava** (oppure da file FIT), senza doppioni
-- Palestra da Telegram: `/palestra squat 4x8 60kg, affondi 3x12 16kg`, oppure "ripeti l'ultima sessione", oppure **in diretta**: "inizio allenamento", una serie per messaggio ("squat 8 60kg", "+1"), poi "fine allenamento"
+- **Diario Telegram**: mentre ti alleni scrivi al bot come ti viene ("inizio palestra", "squat 8 60kg", "8 65", "+1", "gambe pesanti", "fine"), **anche con l'app spenta** (Telegram conserva i messaggi per 24 ore: alla riaccensione il bot li recupera). Nell'app, scheda **Diario** → **Sincronizza Telegram**: l'agente rielabora i messaggi di ogni giornata e propone gli allenamenti, che correggi e salvi. Per cancellare: "annulla" / "elimina sessione", con l'app accesa `/diario` e `/cancella N`, oppure ✕ nell'app
 - AI Coach con **Anthropic o OpenAI** (o Ollama in locale): chat, analisi del carico, **piani di più settimane divisi in schede**, **adattamento degli allenamenti in base alle sensazioni** (dalla chat, dal calendario o con `/adatta`), **modalità confronto** con voto e profilo atleta personalizzato
 - Notifiche Telegram: promemoria mattutino, report settimanale, feedback dopo ogni allenamento
 - Icona sul Desktop: doppio click per avviare e pulsante per spegnere
+- **Piano nella chat Telegram**: quando salvi un piano (o applichi un adattamento) il bot ti manda la settimana in corso e la successiva, e fissa in alto quella corrente. Così il piano si consulta anche con l'app spenta. La domenica sera arriva la settimana che inizia; dal calendario c'è il tasto «📤 Invia a Telegram»
 
 ## Avvio rapido
 ```bash

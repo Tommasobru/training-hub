@@ -7,7 +7,7 @@ from fastapi import APIRouter
 from backend import runtime
 from backend.agent import llm
 from backend.config import get_settings
-from backend.services import strava
+from backend.services import strava, telegram_diary
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 log = logging.getLogger(__name__)
@@ -26,6 +26,7 @@ def status():
             "chat_id_set": bool(s.telegram_chat_id),
         },
         "strava": strava.status(),
+        "diary": telegram_diary.status(),
         "schedule": {
             "morning_reminder": s.morning_reminder_time,
             "weekly_report_day": s.weekly_report_day,

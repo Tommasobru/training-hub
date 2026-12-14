@@ -2,7 +2,7 @@
 import json
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -11,6 +11,7 @@ from backend.agent import coach, llm
 from backend.database import get_db
 from backend.models import ChatMessage, LLMComparison
 from backend.schemas import AdaptApply, AdaptRequest, ChatIn, ChatMessageOut, PlanRequest, ProgramRequest
+from backend.services import plan_notify
 from backend.services.plans import apply_changes
 from backend.services.settings import ACTIVE_PROVIDER, ATHLETE_PROFILE, get_setting, set_setting
 
@@ -156,12 +157,13 @@ async def adapt(data: ProviderAdaptIn):
 
 
 @router.post("/apply-adaptation")
-def apply_adaptation(data: AdaptApply, db: Session = Depends(get_db)):
+def apply_adaptation(data: AdaptApply, background: BackgroundTasks, db: Session = Depends(get_db)):
     res = apply_changes(db, data.changes)
     applied = res["modified"] + res["deleted"] + res["added"]
     if applied:
         coach.record_note(f"✅ Modifiche applicate al calendario: {res['modified']} modificate, "
                           f"{res['added']} aggiunte, {res['deleted']} eliminate.")
+        background.add_task(plan_notify.send_weeks_safe, "🔄 Piano aggiornato dal coach: ecco le settimane aggiornate.")
     return res
 
 

@@ -62,6 +62,7 @@ function app() {
     tabs: [
       { id: 'dashboard', label: 'Dashboard' },
       { id: 'workouts', label: 'Allenamenti' },
+      { id: 'diary', label: 'Diario' },
       { id: 'plan', label: 'Piano' },
       { id: 'coach', label: 'AI Coach' },
       { id: 'settings', label: 'Impostazioni' },
@@ -74,6 +75,8 @@ function app() {
     weeks: 12, summary: null, distSport: 'run',
     // allenamenti
     workouts: [], filterSport: '', form: null,
+    // diario Telegram
+    diary: null, diarySyncing: false, diaryBusy: null,
     // piano
     weekStart: null, planned: [], weekWorkouts: [], plans: [], plannedForm: null, openPlanId: null, sessionView: null, structuring: null,
     adaptForm: null, adaptation: null, adaptLoading: false,
@@ -114,6 +117,7 @@ function app() {
       location.hash = id;
       if (id === 'dashboard') this.loadSummary();
       if (id === 'workouts') this.loadWorkouts();
+      if (id === 'diary') this.loadDiary();
       if (id === 'plan') { this.loadPlan(); this.loadPlans(); }
       if (id === 'coach') this.loadChat();
       if (id === 'settings') { this.loadGoals(); this.loadStatus(); this.loadStrava(); this.loadCoachSettings(); this.loadCompareStats(); }
@@ -275,8 +279,13 @@ function app() {
           avg_hr: w.avg_hr ?? '', max_hr: w.max_hr ?? '', elevation_m: w.elevation_m ?? '', avg_power_w: w.avg_power_w ?? '',
           workout_type: w.workout_type ?? '', swim_style: w.swim_style ?? '', pool_length: w.pool_length ?? '', gym_focus: w.gym_focus ?? '',
           rpe: w.rpe ?? '', notes: w.notes ?? '', title: w.title,
-          exercises: (w.exercises || []).map(e => ({ name: e.name, sets: e.sets ?? '', reps: e.reps ?? '', weight_kg: e.weight_kg ?? '' })),
+          exercises: (w.exercises || []).map(e => ({ name: e.name, sets: e.sets ?? '', reps: e.reps ?? '', weight_kg: e.weight_kg ?? '', notes: e.notes ?? null })),
+          diary: [],
         };
+        if (w.source === 'telegram') {
+          const form = this.form;
+          api(`/api/diary/workout/${w.id}`).then(list => { form.diary = list; }).catch(() => {});
+        }
       } else {
         this.form = {
           id: null, sport: 'run', date: this.todayIso(), duration: '', distance: '', avg_hr: '', max_hr: '', elevation_m: '',
@@ -296,13 +305,13 @@ function app() {
       return '';
     },
 
-    async saveWorkout() {
-      const f = this.form;
+    // Modulo → corpo API (null se il tempo non è valido)
+    workoutBody(f) {
       const duration_sec = parseDuration(f.duration);
-      if (f.duration && duration_sec === null) return this.notify('Formato tempo non valido (usa hh:mm:ss o mm:ss)', true);
+      if (f.duration && duration_sec === null) return null;
       const dist = numOrNull(f.distance);
       const sp = f.sport;
-      const body = {
+      return {
         sport: sp, date: f.date, title: f.title || null, duration_sec,
         distance_km: sp === 'gym' ? null : dist === null ? null : sp === 'swim' ? dist / 1000 : dist,
         avg_hr: sp === 'gym' ? null : intOrNull(f.avg_hr), max_hr: sp === 'gym' ? null : intOrNull(f.max_hr),
@@ -313,8 +322,14 @@ function app() {
         pool_length: sp === 'swim' ? f.pool_length || null : null,
         gym_focus: sp === 'gym' ? f.gym_focus || null : null,
         rpe: intOrNull(f.rpe), notes: f.notes || null,
-        exercises: sp === 'gym' ? f.exercises.filter(e => e.name.trim()).map(e => ({ name: e.name.trim(), sets: intOrNull(e.sets), reps: intOrNull(e.reps), weight_kg: numOrNull(e.weight_kg) })) : [],
+        exercises: sp === 'gym' ? f.exercises.filter(e => e.name.trim()).map(e => ({ name: e.name.trim(), sets: intOrNull(e.sets), reps: intOrNull(e.reps), weight_kg: numOrNull(e.weight_kg), notes: e.notes || null })) : [],
       };
+    },
+
+    async saveWorkout() {
+      const f = this.form;
+      const body = this.workoutBody(f);
+      if (!body) return this.notify('Formato tempo non valido (usa hh:mm:ss o mm:ss)', true);
       try {
         if (f.id) await api(`/api/workouts/${f.id}`, { method: 'PUT', body });
         else await api('/api/workouts', { method: 'POST', body });
@@ -328,6 +343,76 @@ function app() {
       if (!confirm(`Eliminare l'allenamento del ${this.fmtDate(w.date)}?`)) return;
       await api(`/api/workouts/${w.id}`, { method: 'DELETE' });
       this.loadWorkouts();
+    },
+
+    // ---------------- Diario Telegram ----------------
+    diaryPending() { return this.diary?.days?.length ?? this.status?.diary?.pending_days ?? 0; },
+    draftForm(w) {
+      return {
+        sport: w.sport, date: w.date, title: w.title ?? null,
+        duration: w.duration_sec ? this.fmtDuration(w.duration_sec) : '',
+        distance: w.distance_km ? (w.sport === 'swim' ? Math.round(w.distance_km * 1000) : w.distance_km) : '',
+        avg_hr: w.avg_hr ?? '', max_hr: w.max_hr ?? '', elevation_m: w.elevation_m ?? '', avg_power_w: w.avg_power_w ?? '',
+        workout_type: w.workout_type ?? '', swim_style: w.swim_style ?? '', pool_length: w.pool_length ?? '', gym_focus: w.gym_focus ?? '',
+        rpe: w.rpe ?? '', notes: w.notes ?? '',
+        exercises: (w.exercises || []).map(e => ({ name: e.name, sets: e.sets ?? '', reps: e.reps ?? '', weight_kg: e.weight_kg ?? '', notes: e.notes ?? null })),
+      };
+    },
+    blankDraftWorkout(day, sport) {
+      return this.draftForm({ sport, date: day, exercises: sport === 'gym' ? [{ name: '' }] : [] });
+    },
+    draftTonnage(f) { return f.exercises.reduce((t, e) => t + (numOrNull(e.sets) || 0) * (numOrNull(e.reps) || 0) * (numOrNull(e.weight_kg) || 0), 0); },
+    setDiary(res) {
+      const same = (a, b) => JSON.stringify(a?.draft?.workouts ?? null) === JSON.stringify(b?.draft?.workouts ?? null);
+      const days = (res.days || []).map(d => {
+        const prev = this.diary?.days?.find(x => x.day === d.day);  // correzioni in corso: non le perdo
+        return { ...d, edit: prev && same(prev, d) ? prev.edit : (d.draft?.workouts || []).map(w => this.draftForm(w)) };
+      });
+      this.diary = { status: res.status || this.diary?.status || { configured: true }, days };
+    },
+    async loadDiary() {
+      try { this.setDiary(await api('/api/diary')); } catch (e) { this.notify(e.message, true); }
+    },
+    async syncDiary() {
+      this.diarySyncing = true;
+      try {
+        const res = await api('/api/diary/sync', { method: 'POST' });
+        this.setDiary(res);
+        const r = res.result;
+        this.notify(r.drafted ? `Diario: ${r.drafted} giorni elaborati` : 'Diario: nessun messaggio nuovo da elaborare');
+      } catch (e) { this.notify(e.message, true); }
+      finally { this.diarySyncing = false; }
+    },
+    async _diaryAction(d, fn) {
+      this.diaryBusy = d.day;
+      try { const res = await fn(); this.setDiary(res); return res; }
+      catch (e) { this.notify(e.message, true); return null; }
+      finally { this.diaryBusy = null; }
+    },
+    async rebuildDay(d) {
+      const dirty = d.edit.length && !confirm('Rielaborare il giorno? Le correzioni non salvate andranno perse.');
+      if (dirty) return;
+      d.draft = null;  // così la nuova proposta sostituisce le correzioni
+      await this._diaryAction(d, () => api(`/api/diary/days/${d.day}/rebuild`, { method: 'POST' }));
+    },
+    async discardDay(d) {
+      if (!confirm(`Scartare i messaggi di ${d.weekday} ${this.fmtDate(d.day)} senza salvare allenamenti?`)) return;
+      await this._diaryAction(d, () => api(`/api/diary/days/${d.day}/discard`, { method: 'POST' }));
+    },
+    async confirmDay(d) {
+      const workouts = [];
+      for (const f of d.edit) {
+        const body = this.workoutBody(f);
+        if (!body) return this.notify('Formato tempo non valido (usa hh:mm:ss o mm:ss)', true);
+        workouts.push(body);
+      }
+      if (!workouts.length && !confirm('Nessun allenamento da salvare: chiudere comunque il giorno?')) return;
+      const res = await this._diaryAction(d, () => api(`/api/diary/days/${d.day}/confirm`, { method: 'POST', body: { workouts, hash: d.hash } }));
+      if (res) this.notify(`Salvati ${res.created.length} allenamenti` + (res.merged.length ? `, ${res.merged.length} uniti a quelli già presenti` : '') + ' ✓');
+    },
+    async skipMsg(m, skipped) {
+      const d = this.diary.days.find(x => x.messages.includes(m));
+      await this._diaryAction(d, () => api(`/api/diary/messages/${m.id}/skip?skipped=${skipped}`, { method: 'POST' }));
     },
 
     // ---------------- Piano ----------------
@@ -469,6 +554,10 @@ function app() {
     },
     changeAfter(c) { return { ...(c.before || {}), ...Object.fromEntries(Object.entries(c).filter(([k, v]) => v !== null && !(Array.isArray(v) && !v.length) && !['before', 'selected', 'action', 'planned_id', 'reason'].includes(k))) }; },
 
+    async sendPlanTelegram() {
+      try { await api('/api/plans/send-telegram', { method: 'POST' }); this.notify('Settimana in corso e successiva inviate su Telegram ✓'); }
+      catch (e) { this.notify(e.message, true); }
+    },
     async deletePlan(pl) { if (!confirm(`Eliminare la scheda "${pl.title}" e tutte le sue sessioni?`)) return; await api(`/api/plans/${pl.id}`, { method: 'DELETE' }); this.loadPlans(); this.loadPlan(); },
 
     // ---------------- Coach ----------------

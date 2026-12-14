@@ -49,3 +49,7 @@ async def weekly_job(context) -> None:
     except Exception as e:
         log.exception("Report settimanale fallito")
         await send(f"⚠️ Report settimanale non generato: {e}")
+    # Piano della settimana che inizia, fissato in alto nella chat (consultabile anche ad app spenta)
+    from backend.services import plan_notify
+
+    await plan_notify.send_weeks_safe(weeks=(1,))

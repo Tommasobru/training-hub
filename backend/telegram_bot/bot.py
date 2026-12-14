@@ -1,24 +1,28 @@
 """Bot Telegram asincrono (polling), avviato nello stesso event loop del server FastAPI.
 
 Funzioni:
-- testo libero: se descrive un allenamento → anteprima + conferma → salvataggio + feedback coach;
-  altrimenti → chat con l'AI Coach (memoria condivisa con la web app)
-- /palestra, /sync, /ai, /oggi, /settimana, /analisi, /piano <richiesta>, /reset, /help
+- diario: i messaggi di allenamento («inizio palestra», «squat 8 60kg», «fine») vengono salvati e ricevono solo
+  una reazione ✍; quelli scritti ad app spenta (max 24 ore) arrivano all'avvio e vengono salvati in silenzio.
+  L'app li elabora con «Sincronizza Telegram» (services/telegram_diary.py)
+- domande e richieste → chat con l'AI Coach (memoria condivisa con la web app)
+- /inizio, /fine, /annulla, /scarta, /diario, /cancella N, /palestra, /sync, /ai, /oggi, /settimana, /analisi,
+  /piano <richiesta>, /reset, /help
 - job pianificati: promemoria mattutino e report settimanale
 """
 from __future__ import annotations
 
 import logging
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatAction
+from telegram.constants import ChatAction, ReactionEmoji
 from telegram.ext import (
     Application,
     ApplicationBuilder,
+    ApplicationHandlerStop,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
@@ -33,7 +37,7 @@ from backend.config import get_settings
 from backend.database import session_scope
 from backend.models import SPORT_LABELS, ChatMessage, Exercise, Workout
 from backend.schemas import AdaptChange, PlannedWorkoutIn, PlanWeek, TrainingPlanIn, WorkoutCreate
-from backend.services import gym_session
+from backend.services import gym_session, plan_notify
 from backend.services.plans import apply_changes, save_plan
 from backend.services.workouts import create_workout
 from backend.telegram_bot import notifications
@@ -44,13 +48,16 @@ log = logging.getLogger(__name__)
 HELP = (
     "🏊‍♂️🚴‍♂️🏃‍♂️🏋️ <b>Training Hub</b>\n\n"
     "Scrivimi in linguaggio naturale:\n"
-    "• <i>«Oggi ho corso 10km in 48 minuti, ottime sensazioni»</i> → registro l'allenamento (dopo conferma)\n"
+    "• <i>«inizio palestra»</i>, <i>«squat 8 60kg»</i>, <i>«corsa 10km in 48 minuti, ottime sensazioni»</i> → "
+    "lo segno nel diario (✍); lo elaboro e lo salvi dall'app con «Sincronizza Telegram»\n"
     "• <i>«Domani faccio ripetute o lento?»</i> → risponde il coach\n\n"
     "Corsa, bici e nuoto arrivano da soli da Garmin → Strava.\n\n"
     "Comandi:\n"
-    "/palestra &lt;esercizi&gt; — registra la palestra (es. /palestra gambe 55min: squat 4x8 60kg, affondi 3x12 16kg)\n"
+    "/inizio, /fine — apre e chiude una sessione nel diario\n"
+    "/annulla — non considerare il messaggio precedente · /scarta — butta la sessione in corso\n"
+    "/diario — messaggi di oggi da elaborare · /cancella N — escludi il messaggio N\n"
+    "/palestra &lt;esercizi&gt; — segna una palestra intera nel diario (es. /palestra squat 4x8 60kg, affondi 3x12 16kg)\n"
     "/palestra — mostra l'ultima sessione e ti permette di ripeterla\n"
-    "/inizio — palestra in diretta: scrivi una serie per messaggio (es. «squat 8 60kg»), poi «fine allenamento»\n"
     "/oggi — allenamento pianificato per oggi\n"
     "/settimana — report settimanale del coach\n"
     "/analisi — analisi del carico e consigli\n"
@@ -87,7 +94,7 @@ async def _typing(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _guard(update):
         return
-    await update.message.reply_html(HELP)
+    await update.message.reply_html(HELP + "\n\n" + DIARY_HELP)
 
 
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -231,131 +238,161 @@ async def cmd_gym(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"🏋️ Ultima palestra ({d}{', ' + last['gym_focus'] if last['gym_focus'] else ''}):\n{ex}\n\n"
             "Per registrarne una nuova: /palestra seguito dagli esercizi.", reply_markup=kb)
         return
-    await _typing(update, context)
-    try:
-        parsed = await coach.parse_message(f"palestra: {text}", force_sport="gym")
-    except llm.LLMError as e:
-        await update.message.reply_text(f"⚠️ {e}")
-        return
-    if not parsed["workouts"]:
-        await update.message.reply_text("Non ho riconosciuto gli esercizi. Formato: nome serie x ripetizioni carico, "
-                                        "es. squat 4x8 60kg, affondi 3x12 16kg")
-        return
-    await _ask_confirm(update, context, parsed["workouts"], "🏋️ Sessione di palestra:")
+    await _noted(update)  # finisce nel diario: lo elaboro con «Sincronizza Telegram»
 
 
-# ---------------- Palestra in diretta ----------------
-LIVE_HELP = (
-    "Scrivimi ogni serie appena la finisci:\n"
-    "• <code>squat 8 60kg</code> → 1 serie da 8 con 60 kg\n"
-    "• <code>8 65kg</code> → altra serie dello stesso esercizio\n"
-    "• <code>+1</code> o <code>ancora</code> → ripete l'ultima serie (<code>+3</code> tre volte)\n"
-    "• <code>panca 4x10 50kg</code> → esercizio intero (4 serie)\n"
-    "• <code>plank 60s</code> → serie a tempo\n"
-    "• <code>annulla</code> → toglie l'ultima serie · <code>riepilogo</code> → cosa ho segnato\n"
-    "• <code>fine allenamento</code> → chiudo e ti chiedo conferma per salvare "
-    "(puoi aggiungere la durata: <code>fine allenamento 60 min</code>)\n"
-    "• <code>elimina sessione</code> → butto via tutto"
+# ---------------- Diario degli allenamenti ----------------
+DIARY_HELP = (
+    "📝 <b>Diario dell'allenamento</b>\n"
+    "Scrivimi come vuoi mentre ti alleni, anche ad app spenta: i messaggi restano nella chat e li elaboro "
+    "quando nell'app premi <b>Sincronizza Telegram</b>.\n"
+    "• <code>inizio palestra</code> (o <code>inizio corsa</code>…) → apre la sessione\n"
+    "• <code>squat 8 60kg</code> · <code>8 65</code> · <code>+1</code> · <code>panca 4x10 50kg</code> · "
+    "<code>plank 60s</code> · <code>gambe pesanti</code>\n"
+    "• <code>fine</code> (o <code>fine 60 min</code>) → chiude la sessione\n"
+    "• <code>annulla</code> → non considerare il messaggio precedente · <code>elimina sessione</code> → "
+    "butta tutta la sessione\n"
+    "• Se modifichi un messaggio aggiorno il diario. Se lo elimini in Telegram invece non me ne accorgo: "
+    "usa «annulla», /cancella N oppure l'app.\n"
+    "• /diario → messaggi di oggi · /cancella N → escludi il messaggio N (solo con l'app accesa)\n"
+    "⏳ Con l'app spenta Telegram mi conserva i messaggi per 24 ore: riaccendila almeno una volta al giorno."
 )
+OPEN_SESSION = "diary_open_session"  # app_settings: ora d'inizio della sessione aperta (solo per le risposte del bot)
 
 
-async def _live_start(update: Update) -> None:
-    state = gym_session.get()
-    if state:
-        started = datetime.fromisoformat(state["started_at"])
-        await update.effective_message.reply_text(
-            f"C'è già una sessione aperta dalle {started:%H:%M} ({len(state['sets'])} serie). "
-            "Continua a scrivere le serie, oppure «fine allenamento» o «elimina sessione».")
-        return
-    gym_session.start()
-    await update.effective_message.reply_html("🏋️ <b>Sessione di palestra iniziata!</b>\n\n" + LIVE_HELP)
+def _session_open() -> bool:
+    from backend.services.settings import get_setting
+
+    started = get_setting(OPEN_SESSION)
+    return bool(started) and datetime.now() - datetime.fromisoformat(started) < timedelta(hours=8)
+
+
+def _set_session(open_: bool) -> None:
+    from backend.services.settings import set_setting
+
+    set_setting(OPEN_SESSION, datetime.now().isoformat(timespec="seconds") if open_ else None)
+
+
+def _record(update: Update) -> None:
+    """Salva nel diario il messaggio ricevuto (testo già ripulito dai comandi non pertinenti)."""
+    from backend.services import telegram_diary as diary
+
+    msg = update.effective_message
+    if msg and msg.text and (text := diary.diary_text(msg.text)):
+        diary.record(msg.message_id, msg.date, text)
+
+
+async def _noted(update: Update) -> None:
+    """Salva nel diario e conferma con una reazione ✍ (non genera notifiche)."""
+    _record(update)
+    try:
+        await update.effective_message.set_reaction(ReactionEmoji.WRITING_HAND)
+    except Exception:  # reazioni non disponibili: piccolo messaggio
+        await update.effective_message.reply_text("📝")
+
+
+async def _diary_start(update: Update) -> None:
+    _record(update)
+    _set_session(True)
+    await update.effective_message.reply_html(
+        f"🏁 Sessione iniziata alle {datetime.now():%H:%M}. Scrivi esercizi e serie come ti viene, "
+        "poi «fine». Elaboro tutto quando premi <b>Sincronizza Telegram</b> nell'app.")
     if plan := coach.planned_gym_today():
         await update.effective_message.reply_text("📋 Scheda di oggi:\n" + plan)
 
 
-async def _live_finish(update: Update, context: ContextTypes.DEFAULT_TYPE, state: dict, rest: str = "") -> None:
-    if not state["sets"]:
-        await update.effective_message.reply_text(
-            "Non ho ancora nessuna serie. Scrivi gli esercizi oppure «elimina sessione» per chiudere senza salvare.")
-        return
-    names = " ".join(s["name"] for s in state["sets"]).lower()
-    focus = next((f for f, rx in coach._GYM_FOCUS_WORDS if re.search(rx, names)), None)
-    workout, warning = gym_session.finish(state, duration_sec=gym_session.parse_duration(rest), focus=focus)
-    context.user_data["live_gym"] = True
-    intro = "🏁 Fine allenamento! Ecco la sessione:" + (f"\n⚠️ {warning}" if warning else "")
-    await _ask_confirm(update, context, [workout], intro)
+async def _diary_end(update: Update) -> None:
+    _record(update)
+    _set_session(False)
+    await update.effective_message.reply_text(
+        "✅ Sessione chiusa e segnata nel diario. Apri l'app → Diario → «Sincronizza Telegram» per rivederla e salvarla.")
 
 
-async def _live_message(update: Update, context: ContextTypes.DEFAULT_TYPE, state: dict, text: str) -> bool:
-    """Gestisce un messaggio durante la sessione live. Ritorna False se va passato al flusso normale."""
-    reply = update.effective_message.reply_text
-    if m := gym_session.END_RX.match(text):
-        await _live_finish(update, context, state, m["rest"])
+async def _diary_command(update: Update, text: str) -> bool:
+    """Comandi del diario (inizio/fine/annulla/elimina sessione). Ritorna True se gestito."""
+    from backend.services import telegram_diary as diary
+
+    if diary.START_RX.match(text):
+        await _diary_start(update)
         return True
-    if gym_session.DISCARD_RX.match(text):
-        gym_session.discard()
-        context.user_data.pop("live_gym", None)
-        await reply("🗑 Sessione eliminata, non ho salvato nulla.")
+    if gym_session.END_RX.match(text) and (_session_open() or not text.rstrip().endswith("?")):
+        await _diary_end(update)
+        return True
+    if diary.SCARTA_RX.match(text) or gym_session.DISCARD_RX.match(text):
+        _record(update)
+        _set_session(False)
+        await update.effective_message.reply_text(
+            "🗑 Ok: la sessione dall'ultimo «inizio» non verrà considerata quando elaboro il diario.")
         return True
     if gym_session.UNDO_RX.match(text):
-        removed = gym_session.undo(state)
-        await reply(f"↩️ Tolta: {removed['name']} {gym_session.fmt_set(removed)}" if removed else "Non c'è nulla da togliere.")
+        _record(update)
+        await update.effective_message.reply_text("↩️ Ok: il messaggio precedente non verrà considerato.")
         return True
-    if gym_session.STATUS_RX.match(text):
-        await reply(gym_session.summary(state))
-        return True
-    if m := gym_session.REPEAT_RX.match(text):
-        new = gym_session.repeat_last(state, int(m["n"]) if m["n"] else 1)
-        if not new:
-            await reply("Non c'è ancora una serie da ripetere: scrivi es. «squat 8 60kg».")
-        else:
-            await reply(f"✅ {new[0]['name']} · serie {gym_session.set_number(state)}: {gym_session.fmt_set(new[0])}"
-                        + (f" (+{len(new)})" if len(new) > 1 else ""))
-        return True
-    if gym_session.is_stale(state):
-        started = datetime.fromisoformat(state["started_at"])
-        await reply(f"⚠️ Hai ancora una sessione di palestra aperta dal {started:%d/%m alle %H:%M} "
-                    f"({len(state['sets'])} serie): scrivi «fine allenamento» per salvarla o «elimina sessione».")
-        return False  # sessione dimenticata: il messaggio segue il flusso normale
-    if text.rstrip().endswith("?"):
-        return False  # domanda al coach durante la sessione
-
-    sets = gym_session.parse_entry(text, gym_session.last_name(state))
-    if sets is None and llm.is_enabled():
-        await _typing(update, context)
-        try:
-            parsed = await coach.parse_message(f"palestra: {text}", force_sport="gym")
-        except llm.LLMError:
-            parsed = {"workouts": []}
-        sets = [{"name": e["name"], "reps": e["reps"] or 0, "weight_kg": e["weight_kg"], "timed": False}
-                for w in parsed["workouts"] for e in w.get("exercises", []) for _ in range(max(1, e["sets"] or 1))] or None
-    if not sets:
-        await reply("Non ho capito 🤔 Scrivi la serie così: «squat 8 60kg», oppure «riepilogo», «annulla», "
-                    "«fine allenamento». Se è una domanda per il coach, chiudila con «?».")
-        return True
-    gym_session.add_sets(state, sets)
-    first = sets[0]
-    if len(sets) == 1:
-        await reply(f"✅ {first['name']} · serie {gym_session.set_number(state)}: {gym_session.fmt_set(first)}")
-    else:
-        await reply("✅ Segnate " + ", ".join(f"{s['name']} {gym_session.fmt_set(s)}" for s in sets)
-                    + f" · totale {len(state['sets'])} serie")
-    return True
+    return False
 
 
-async def cmd_live_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def cmd_diary_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if await _guard(update):
-        await _live_start(update)
+        await _diary_start(update)
 
 
-async def cmd_live_end(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def cmd_diary_end(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await _guard(update):
+        await _diary_end(update)
+
+
+async def cmd_undo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await _guard(update):
+        await _diary_command(update, "annulla")
+
+
+async def cmd_discard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await _guard(update):
+        await _diary_command(update, "/scarta")
+
+
+async def _today_list(update: Update) -> list:
+    """Messaggi del diario di oggi non ancora elaborati: (id, ora, testo, stato)."""
+    from backend.services import telegram_diary as diary
+
+    with session_scope() as db:
+        return [(m.id, m.sent_at, m.text, m.status) for m in diary.today_messages(db)]
+
+
+async def cmd_diary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _guard(update):
         return
-    state = gym_session.get()
-    if not state:
-        await update.message.reply_text("Nessuna sessione aperta. Scrivi /inizio quando cominci.")
+    rows = await _today_list(update)
+    if not rows:
+        await update.message.reply_text("📝 Nessun messaggio da elaborare per oggi.")
         return
-    await _live_finish(update, context, state, " ".join(context.args or []))
+    lines = [f"📝 Diario di oggi ({len(rows)} messaggi da elaborare):"]
+    for i, (_, at, text, st) in enumerate(rows, 1):
+        lines.append(f"{i}. {at:%H:%M} {text[:120]}" + (" — escluso" if st == "skipped" else ""))
+    lines.append("\nPer escluderne uno: /cancella N (es. /cancella 3). Per rimetterlo: /cancella N di nuovo.")
+    await update.message.reply_text("\n".join(lines)[:4000])
+
+
+async def cmd_delete(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _guard(update):
+        return
+    if not context.args:
+        await _diary_command(update, "annulla")  # /cancella senza numero = annulla il messaggio precedente
+        return
+    if not context.args[0].isdigit():
+        await update.message.reply_text("Usa /cancella N, con N il numero mostrato da /diario.")
+        return
+    from backend.services import telegram_diary as diary
+
+    rows = await _today_list(update)
+    n = int(context.args[0])
+    if not 1 <= n <= len(rows):
+        await update.message.reply_text(f"Non c'è il messaggio {n}: oggi ne ho {len(rows)}. Guarda /diario.")
+        return
+    msg_id, _, text, st = rows[n - 1]
+    with session_scope() as db:
+        diary.set_skipped(db, msg_id, st != "skipped")
+    await update.message.reply_text(("🗑 Escluso" if st != "skipped" else "↩️ Rimesso") + f": «{text[:120]}»")
 
 
 async def cmd_sync(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -396,30 +433,48 @@ async def cmd_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         + f"\nAltri: {others}\nCambia con /ai anthropic | openai | ollama")
 
 
+# ---------------- Messaggi arretrati e modifiche ----------------
+async def on_backlog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Gruppo -1: i messaggi scritti ad app spenta (consegnati all'avvio, max 24 ore) vanno nel diario in
+    silenzio, senza risposte in ritardo. Le modifiche aggiornano il diario. Il resto prosegue normalmente."""
+    from backend.services import telegram_diary as diary
+
+    if not _authorized(update):
+        return
+    if update.edited_message:
+        m = update.edited_message
+        if m.text:
+            diary.record_edit(m.message_id, m.text)
+        raise ApplicationHandlerStop
+    msg = update.message
+    if msg and msg.text and diary.is_backlog(msg.date):
+        if text := diary.diary_text(msg.text):
+            diary.record(msg.message_id, msg.date, text)
+        raise ApplicationHandlerStop
+
+
 # ---------------- Testo libero ----------------
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _guard(update):
         return
     text = update.message.text.strip()
-    if gym_session.START_RX.match(text):
-        await _live_start(update)
+    # Diario: comandi di sessione, poi tutto ciò che sembra allenamento. Le domande («…?») vanno al coach.
+    if await _diary_command(update, text):
         return
-    state = gym_session.get()
-    if state and await _live_message(update, context, state, text):
-        return
-    await _typing(update, context)
-    try:
-        parsed = await coach.parse_message(text)
-    except llm.LLMError as e:
-        await update.message.reply_text(f"⚠️ {e}")
-        return
-
-    if parsed["intent"] == "log_workout" and parsed["workouts"]:
-        await _ask_confirm(update, context, parsed["workouts"])
-        return
-
+    if not text.endswith("?"):
+        if _session_open() or gym_session.parse_entry(text, "x") or gym_session.REPEAT_RX.match(text):
+            await _noted(update)
+            return
+        await _typing(update, context)
+        try:
+            parsed = await coach.parse_message(text)
+        except llm.LLMError:
+            parsed = {"intent": "other", "workouts": []}
+        if parsed["intent"] == "log_workout" and parsed["workouts"]:
+            await _noted(update)
+            return
     if not llm.is_enabled():
-        await update.message.reply_text("AI Coach disattivato (LLM_PROVIDER=none). Posso solo registrare allenamenti.")
+        await _noted(update)  # senza AI non c'è coach: resta nel diario, l'elaborazione deciderà
         return
     try:
         res = await coach.chat_with_actions(text, channel="telegram")
@@ -460,8 +515,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         with session_scope() as db:
             for w in pending:
                 ids.append(create_workout(db, WorkoutCreate(**{**w, "source": "telegram"})).id)
-        if context.user_data.pop("live_gym", False):
-            gym_session.discard()
         await query.edit_message_text(query.message.text.replace("Lo salvo?", "✅ Salvato!"))
         if llm.is_enabled():
             await _typing(update, context)
@@ -482,10 +535,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                            "🔁 Copia dell'ultima sessione per oggi (se hai cambiato carichi, rimandala con /palestra):")
     elif action == "wk:cancel":
         context.user_data.pop("pending_workouts", None)
-        if context.user_data.pop("live_gym", False) and gym_session.get():
-            await query.edit_message_text("❌ Non ho salvato. La sessione è ancora aperta: puoi aggiungere o togliere "
-                                          "serie («annulla»), poi riscrivere «fine allenamento», oppure «elimina sessione».")
-            return
         await query.edit_message_text("❌ Annullato, non ho salvato nulla.")
     elif action == "plan:save":
         plan = context.user_data.pop("pending_plan", None)
@@ -501,6 +550,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             n = len(saved.sessions)
         await query.edit_message_reply_markup(None)
         await context.bot.send_message(update.effective_chat.id, f"✅ Scheda salvata nel calendario ({n} sessioni).")
+        await plan_notify.send_weeks_safe()
     elif action == "plan:discard":
         context.user_data.pop("pending_plan", None)
         await query.edit_message_reply_markup(None)
@@ -516,6 +566,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                           f"{res['added']} aggiunte, {res['deleted']} eliminate.", channel="telegram")
         await query.edit_message_reply_markup(None)
         await context.bot.send_message(update.effective_chat.id, "✅ Calendario aggiornato.")
+        await plan_notify.send_weeks_safe()
     elif action == "adapt:discard":
         context.user_data.pop("pending_adapt", None)
         await query.edit_message_reply_markup(None)
@@ -535,21 +586,26 @@ def _parse_time(value: str, tz: ZoneInfo) -> time:
 def build_application() -> Application:
     s = get_settings()
     app = ApplicationBuilder().token(s.telegram_token).build()
+    app.add_handler(MessageHandler(filters.TEXT, on_backlog), group=-1)
     app.add_handler(CommandHandler(["start", "help"], cmd_start))
     app.add_handler(CommandHandler("oggi", cmd_today))
     app.add_handler(CommandHandler("settimana", cmd_week))
     app.add_handler(CommandHandler("analisi", cmd_analysis))
     app.add_handler(CommandHandler("piano", cmd_plan))
     app.add_handler(CommandHandler("adatta", cmd_adapt))
-    app.add_handler(CommandHandler("inizio", cmd_live_start))
-    app.add_handler(CommandHandler("fine", cmd_live_end))
+    app.add_handler(CommandHandler("inizio", cmd_diary_start))
+    app.add_handler(CommandHandler("fine", cmd_diary_end))
+    app.add_handler(CommandHandler("annulla", cmd_undo))
+    app.add_handler(CommandHandler("scarta", cmd_discard))
+    app.add_handler(CommandHandler("diario", cmd_diary))
+    app.add_handler(CommandHandler("cancella", cmd_delete))
     app.add_handler(CommandHandler("reset", cmd_reset))
     app.add_handler(CommandHandler("palestra", cmd_gym))
     app.add_handler(CommandHandler("sync", cmd_sync))
     app.add_handler(CommandHandler("ai", cmd_ai))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND, on_text))
     app.add_error_handler(on_error)
 
     tz = ZoneInfo(s.timezone)
@@ -570,7 +626,7 @@ async def start_bot() -> None:
         app = build_application()
         await app.initialize()
         await app.start()
-        await app.updater.start_polling(drop_pending_updates=False)
+        await app.updater.start_polling(drop_pending_updates=False)  # arretrati (max 24h): finiscono nel diario via on_backlog
         runtime.telegram_app = app
         log.info("Bot Telegram avviato (polling) alle %s", datetime.now().strftime("%H:%M"))
     except Exception:

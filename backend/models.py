@@ -214,6 +214,37 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
+class DiaryMessage(Base):
+    """Messaggio scritto al bot Telegram e letto dalla chat (diario degli allenamenti).
+
+    status: pending (da elaborare) | saved (diventato allenamento) | discarded (scartato dall'utente).
+    """
+
+    __tablename__ = "diary_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tg_id: Mapped[int] = mapped_column(Integer, unique=True, index=True)  # id del messaggio nella chat (lato utente)
+    sent_at: Mapped[datetime] = mapped_column(DateTime)  # ora locale (fuso dell'atleta)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    text: Mapped[str] = mapped_column(Text)
+    edited: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)
+    workout_ids: Mapped[str | None] = mapped_column(String(200))  # "12,13": allenamenti creati da questo giorno
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class DiaryDraft(Base):
+    """Proposta dell'agente per un giorno del diario (da confermare o correggere nell'app)."""
+
+    __tablename__ = "diary_drafts"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    messages_hash: Mapped[str] = mapped_column(String(64))  # se i messaggi cambiano, la proposta va rifatta
+    draft_json: Mapped[str] = mapped_column(Text)
+    provider: Mapped[str | None] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class AppSetting(Base):
     """Impostazioni modificabili dall'app (provider AI attivo, profilo atleta...)."""
 

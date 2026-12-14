@@ -138,3 +138,15 @@ def test_telegram_html_formatting():
 
     assert md_to_tg_html("## Titolo\n**forte** <x>") == "<b>Titolo</b>\n<b>forte</b> &lt;x&gt;"
     assert all(len(c) <= 3800 for c in chunks("riga\n" * 3000))
+
+
+def test_static_not_cached(client):
+    r = client.get("/js/app.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert client.get("/js/app.js", headers={"if-none-match": r.headers["etag"]}).status_code == 304
+
+
+def test_index_versions_assets(client):
+    html = client.get("/").text
+    assert '/js/app.js?v=' in html and '/css/app.css?v=' in html
+    assert client.get("/js/app.js?v=123").status_code == 200

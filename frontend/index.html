@@ -141,6 +141,33 @@
             <div class="chart-box"><canvas id="chGym"></canvas></div>
           </div>
           <div class="card p-4 lg:col-span-2">
+            <div class="flex items-center justify-between mb-3 gap-2 flex-wrap">
+              <h2 class="font-semibold">Esercizi fondamentali <span class="text-xs muted font-normal">(miglior serie per sessione)</span></h2>
+              <div class="text-xs muted">Bilanciere: massimale stimato (Epley) · Dip e trazioni: zavorra</div>
+            </div>
+            <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <template x-for="l in summary.lifts" :key="l.key">
+                <div class="surface-2 rounded-lg p-3">
+                  <div class="flex items-baseline justify-between gap-2">
+                    <span class="font-semibold" x-text="l.label"></span>
+                    <span class="text-xs muted" x-text="liftMetricLabel(l)"></span>
+                  </div>
+                  <template x-if="l.last">
+                    <div>
+                      <div class="flex items-baseline gap-2 mt-1">
+                        <span class="text-2xl font-bold" x-text="liftValue(l, l.last.value)"></span>
+                        <span class="text-xs font-semibold" x-show="l.delta !== null" :class="l.delta > 0 ? 'status-good' : l.delta < 0 ? 'status-bad' : 'muted'" x-text="(l.delta > 0 ? '▲ +' : l.delta < 0 ? '▼ −' : '= ') + liftValue(l, Math.abs(l.delta)) + ' nel periodo'"></span>
+                      </div>
+                      <div class="text-xs muted" x-text="'Ultima: ' + liftSet(l.last) + ' · ' + fmtDate(l.last.date) + ' · Record: ' + liftValue(l, l.best.value)"></div>
+                    </div>
+                  </template>
+                  <div class="chart-box chart-sm mt-2" x-show="l.sessions.length"><canvas :id="'chLift_' + l.key"></canvas></div>
+                  <div class="text-sm muted py-6 text-center" x-show="!l.sessions.length">Nessuna sessione nel periodo</div>
+                </div>
+              </template>
+            </div>
+          </div>
+          <div class="card p-4 lg:col-span-2">
             <h2 class="font-semibold mb-2">Carico settimanale <span class="text-xs muted font-normal">(session-RPE = minuti × fatica percepita)</span></h2>
             <div class="chart-box"><canvas id="chLoad"></canvas></div>
           </div>
@@ -167,7 +194,7 @@
               <td class="whitespace-nowrap" x-text="fmtDate(w.date)"></td>
               <td><span class="flex items-center gap-2"><span class="dot" :class="'dot-' + w.sport"></span><span x-text="SPORTS[w.sport].label"></span></span></td>
               <td class="muted" x-text="w.workout_type || w.gym_focus || w.swim_style || ''"></td>
-              <td x-text="w.distance_km ? fmtDist(w.sport, w.distance_km) : (w.tonnage_kg ? fmtNum(w.tonnage_kg) + ' kg' : '–')"></td>
+              <td x-text="w.sport === 'gym' ? '' : (w.distance_km ? fmtDist(w.sport, w.distance_km) : '–')"></td>
               <td x-text="fmtDuration(w.duration_sec)"></td>
               <td x-text="paceText(w)"></td>
               <td x-text="w.avg_hr ? w.avg_hr + (w.max_hr ? '/' + w.max_hr : '') : '–'"></td>
@@ -301,7 +328,24 @@
         <div class="card p-2 min-h-[160px]" :style="day.iso === todayIso() ? 'outline: 2px solid var(--accent)' : ''">
           <div class="text-xs font-semibold muted mb-2" x-text="day.label"></div>
           <template x-for="p in planned.filter(p => p.date === day.iso)" :key="'p' + p.id">
-            <div class="rounded-lg p-2 mb-2 text-xs surface-2 cursor-pointer session-card" :style="'border-left: 4px solid var(--' + p.sport + ')'" @click="openSession(p)" :class="p.completed && 'opacity-70'">
+            <div>
+            <!-- Allenamento svolto: prende il posto della sessione pianificata -->
+            <template x-if="doneFor(p)">
+              <div class="rounded-lg p-2 mb-2 text-xs surface-2 cursor-pointer session-card" :style="'border-left: 4px solid var(--' + p.sport + ')'" @click="openWorkoutForm(doneFor(p))" title="Clicca per vedere o modificare l'allenamento svolto">
+                <div class="flex items-center gap-1 muted text-[10px] uppercase tracking-wide"><span x-text="SPORTS[p.sport].label + ' · svolto'"></span></div>
+                <div class="font-semibold" x-text="'✅ ' + workoutLabel(doneFor(p))"></div>
+                <div class="muted" x-show="workoutFacts(doneFor(p))" x-text="workoutFacts(doneFor(p))"></div>
+                <template x-for="ex in exerciseSummary(doneFor(p))" :key="ex">
+                  <div class="mt-0.5" x-text="ex"></div>
+                </template>
+                <button class="muted underline mt-1 text-left" @click.stop="openSession(p)" x-text="'Previsto: ' + p.title"></button>
+                <div class="flex gap-1 mt-2" @click.stop>
+                  <button class="btn btn-sm" @click="openWorkoutForm(doneFor(p))">✎</button>
+                  <button class="btn btn-sm" @click="togglePlanned(p)" title="Scollega: l'allenamento torna un riquadro a parte e la sessione torna da fare">Riapri</button>
+                </div>
+              </div>
+            </template>
+            <div x-show="!doneFor(p)" class="rounded-lg p-2 mb-2 text-xs surface-2 cursor-pointer session-card" :style="'border-left: 4px solid var(--' + p.sport + ')'" @click="openSession(p)" :class="p.completed && 'opacity-70'">
               <div class="flex items-center gap-1 muted text-[10px] uppercase tracking-wide">
                 <span x-text="SPORTS[p.sport].label"></span>
                 <span x-show="p.intensity" class="int-dot" :class="intensityClass(p.intensity)" :title="p.intensity"></span>
@@ -315,17 +359,18 @@
                 <button class="btn btn-sm" @click="openPlannedForm(p)">✎</button>
               </div>
             </div>
+            </div>
           </template>
-          <template x-for="w in weekWorkouts.filter(w => w.date === day.iso)" :key="'w' + w.id">
-            <div class="rounded-lg p-2 mb-2 text-xs border border-token" :style="'border-left: 4px solid var(--' + w.sport + ')'">
-              <div class="font-semibold" x-text="'✔ ' + SPORTS[w.sport].label + (w.workout_type ? ' · ' + w.workout_type : '')"></div>
-              <div class="muted" x-text="[w.distance_km ? fmtDist(w.sport, w.distance_km) : '', fmtDuration(w.duration_sec)].filter(Boolean).join(' · ')"></div>
+          <template x-for="w in weekWorkouts.filter(w => w.date === day.iso && !planned.some(p => p.workout_id === w.id))" :key="'w' + w.id">
+            <div class="rounded-lg p-2 mb-2 text-xs border border-token cursor-pointer" :style="'border-left: 4px solid var(--' + w.sport + ')'" @click="openWorkoutForm(w)">
+              <div class="font-semibold" x-text="'✔ ' + SPORTS[w.sport].label + (w.workout_type || w.gym_focus ? ' · ' + (w.workout_type || w.gym_focus) : '')"></div>
+              <div class="muted" x-text="workoutFacts(w)"></div>
             </div>
           </template>
         </div>
       </template>
     </div>
-    <div class="text-xs muted mt-2">Riquadri pieni = sessioni pianificate (clicca per la scheda completa) · riquadri bordati = allenamenti svolti.</div>
+    <div class="text-xs muted mt-2">Riquadri pieni = sessioni pianificate (clicca per la scheda completa); con ✅ = sostituite dall'allenamento svolto quel giorno nella stessa disciplina · riquadri bordati = allenamenti svolti fuori piano.</div>
 
     <h2 class="text-lg font-bold mt-8 mb-3">Piani e schede</h2>
     <div class="space-y-3">

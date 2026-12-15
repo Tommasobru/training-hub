@@ -96,6 +96,7 @@ body { background: var(--bg); color: var(--text); font-family: "Inter", system-u
 .status-good { color: var(--good); } .status-warn { color: var(--warn); } .status-bad { color: var(--bad); }
 
 .chart-box { position: relative; height: 240px; }
+.chart-box.chart-sm { height: 150px; }
 
 /* Testo coach in Markdown */
 .prose-coach h1, .prose-coach h2, .prose-coach h3 { font-weight: 700; margin: .6rem 0 .3rem; }

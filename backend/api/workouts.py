@@ -8,7 +8,7 @@ from backend.database import get_db
 from backend.models import Workout
 from backend.schemas import WorkoutCreate, WorkoutOut, WorkoutUpdate
 from backend.services import stats
-from backend.services.workouts import create_workout, list_workouts, update_workout
+from backend.services.workouts import create_workout, delete_workout as remove_workout, list_workouts, update_workout
 
 router = APIRouter(prefix="/api", tags=["workouts"])
 
@@ -55,8 +55,7 @@ def delete_workout(workout_id: int, db: Session = Depends(get_db)):
     w = db.get(Workout, workout_id)
     if not w:
         raise HTTPException(404, "Allenamento non trovato")
-    db.delete(w)
-    db.commit()
+    remove_workout(db, w)
 
 
 @router.get("/stats/summary")

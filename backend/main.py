@@ -20,7 +20,10 @@ log = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     from backend.services import strava
 
+    from backend.services.workouts import backfill_links
+
     init_db()
+    backfill_links()
     await start_bot()
     tasks = [asyncio.create_task(strava.background_loop())]
     yield

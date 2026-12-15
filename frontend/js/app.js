@@ -197,6 +197,10 @@ function app() {
       } catch (e) { this.notify('Errore caricamento statistiche: ' + e.message, true); }
     },
 
+    liftMetricLabel(l) { return { e1rm: 'massimale stimato', weight: 'zavorra max', reps: 'ripetizioni max' }[l.metric]; },
+    liftValue(l, v) { return l.metric === 'reps' ? `${this.fmtNum(v)} rip.` : `${this.fmtNum(v)} kg`; },
+    liftSet(p) { return p.top_weight ? `${p.top_reps} × ${this.fmtNum(p.top_weight)} kg` : `${p.top_reps} rip.`; },
+
     renderCharts() {
       if (!this.summary || this.tab !== 'dashboard') return;
       const s = this.summary;
@@ -255,6 +259,15 @@ function app() {
       line('chSwimPace', 'swim', t.swim_pace.map(p => ({ ...p, value: p.value / 60 })), { yTitle: 'min/100m', reverse: true, tick: v => this.fmtPace(v), fmt: v => `${this.fmtPace(v)} /100m` });
       line('chBike', 'bike', t.bike_speed, { yTitle: 'km/h', fmt: (v, p) => `${v.toFixed(1)} km/h${p.power ? ' · ' + p.power + ' W' : ''}` });
       line('chGym', 'gym', t.gym_tonnage, { yTitle: 'kg', fmt: v => `${this.fmtNum(v)} kg` });
+
+      // Esercizi fondamentali: una linea per esercizio
+      for (const l of s.lifts || []) {
+        if (!l.sessions.length) { charts['chLift_' + l.key]?.destroy(); continue; }
+        line('chLift_' + l.key, 'gym', l.sessions, {
+          yTitle: l.metric === 'reps' ? 'rip.' : 'kg',
+          fmt: (v, p) => `${this.liftValue(l, v)} · ${this.liftSet(p)}`,
+        });
+      }
 
       // 7) Carico settimanale
       make('chLoad', {
@@ -342,7 +355,8 @@ function app() {
     async deleteWorkout(w) {
       if (!confirm(`Eliminare l'allenamento del ${this.fmtDate(w.date)}?`)) return;
       await api(`/api/workouts/${w.id}`, { method: 'DELETE' });
-      this.loadWorkouts();
+      this.form = null;
+      this.go(this.tab);
     },
 
     // ---------------- Diario Telegram ----------------
@@ -455,6 +469,22 @@ function app() {
         else await api('/api/planned', { method: 'POST', body: this.plannedBody(p) });
         this.plannedForm = null; this.loadPlan();
       } catch (e) { this.notify(e.message, true); }
+    },
+    // Allenamento svolto collegato alla sessione pianificata (lo mostra al suo posto nel calendario)
+    doneFor(p) { return p.workout_id ? this.weekWorkouts.find(w => w.id === p.workout_id) || null : null; },
+    workoutLabel(w) { return w.title || [SPORTS[w.sport].label, w.workout_type || w.gym_focus].filter(Boolean).join(' · '); },
+    workoutFacts(w) {
+      const pace = this.paceText(w);
+      return [w.sport !== 'gym' && w.distance_km ? this.fmtDist(w.sport, w.distance_km) : '', w.duration_sec ? this.fmtDuration(w.duration_sec) : '',
+        pace !== '–' ? pace : '', w.rpe ? 'RPE ' + w.rpe : ''].filter(Boolean).join(' · ');
+    },
+    exerciseSummary(w) {
+      const g = {};
+      for (const e of w.exercises || []) {
+        const x = g[e.name] ||= { sets: 0, top: 0 };
+        x.sets += e.sets || 1; x.top = Math.max(x.top, e.weight_kg || 0);
+      }
+      return Object.entries(g).map(([n, x]) => `${n} · ${x.sets} serie` + (x.top ? ` · max ${this.fmtNum(x.top)} kg` : ''));
     },
     async togglePlanned(p) { await api(`/api/planned/${p.id}`, { method: 'PUT', body: { ...this.plannedBody(p), completed: !p.completed } }); this.loadPlan(); },
     async deletePlanned(p) { if (!confirm('Eliminare la sessione?')) return; await api(`/api/planned/${p.id}`, { method: 'DELETE' }); this.loadPlan(); },

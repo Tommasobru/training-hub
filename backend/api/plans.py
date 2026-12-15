@@ -17,6 +17,7 @@ from backend.schemas import (
 )
 from backend.services import plan_notify
 from backend.services.plans import save_plan
+from backend.services.workouts import link_unplanned
 
 router = APIRouter(prefix="/api", tags=["plans"])
 
@@ -87,7 +88,10 @@ def list_planned(
 def create_planned(data: PlannedWorkoutIn, db: Session = Depends(get_db)):
     p = PlannedWorkout(**data.model_dump())
     db.add(p)
+    db.flush()
+    link_unplanned(db, p.date, p.date)
     db.commit()
+    db.refresh(p)
     return p
 
 
@@ -96,9 +100,17 @@ def update_planned(pid: int, data: PlannedWorkoutIn, db: Session = Depends(get_d
     p = db.get(PlannedWorkout, pid)
     if not p:
         raise HTTPException(404, "Sessione non trovata")
+    moved = (p.date, p.sport) != (data.date, data.sport)
     for k, v in data.model_dump().items():
         setattr(p, k, v)
+    if not p.completed or moved:
+        # «Riapri» (o spostamento): l'allenamento svolto torna un riquadro a parte
+        p.workout_id = None
+    if moved:
+        db.flush()
+        link_unplanned(db, p.date, p.date)
     db.commit()
+    db.refresh(p)
     return p
 
 

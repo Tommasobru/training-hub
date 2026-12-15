@@ -14,10 +14,10 @@ from sqlalchemy import select
 
 from backend import runtime
 from backend.agent.coach import format_planned_lines
-from backend.agent.context import WEEKDAYS
+from backend.agent.context import WEEKDAYS, fmt_duration, fmt_pace
 from backend.config import get_settings
 from backend.database import session_scope
-from backend.models import PlannedWorkout
+from backend.models import SPORT_LABELS, PlannedWorkout, Workout
 from backend.services.settings import get_setting, set_setting
 
 log = logging.getLogger(__name__)
@@ -34,7 +34,34 @@ def _day_label(d: date) -> str:
     return f"{WEEKDAYS[d.weekday()].capitalize()} {d.strftime('%d/%m')}"
 
 
-def week_text(monday: date, sessions: list[PlannedWorkout], title: str) -> str:
+def done_lines(w: Workout, p: PlannedWorkout) -> list[str]:
+    """Allenamento svolto al posto della sessione pianificata: dati reali, poi il previsto in breve."""
+    facts = []
+    if w.distance_km and w.sport != "gym":
+        facts.append(f"{w.distance_km * 1000:.0f} m" if w.sport == "swim" else f"{w.distance_km:g} km")
+    if w.duration_sec:
+        facts.append(fmt_duration(w.duration_sec))
+    if w.pace_min_km:
+        facts.append(f"{fmt_pace(w.pace_min_km)}/km")
+    elif w.pace_100m_sec:
+        facts.append(f"{fmt_pace(w.pace_100m_sec / 60)}/100m")
+    elif w.sport == "bike" and w.speed_kmh:
+        facts.append(f"{w.speed_kmh:.1f} km/h")
+    if w.rpe:
+        facts.append(f"RPE {w.rpe}")
+    name = w.title or w.workout_type or w.gym_focus or "svolto"
+    lines = [f"✅ {SPORT_LABELS.get(w.sport, w.sport)} — {name}" + (f" ({', '.join(facts)})" if facts else "")]
+    groups: dict[str, list[str]] = {}
+    for e in w.exercises:  # una riga per esercizio, con tutte le serie
+        sets = f"{e.sets}×{e.reps}" if (e.sets or 1) > 1 else f"{e.reps}"
+        groups.setdefault(e.name, []).append(sets + (f" @{e.weight_kg:g}kg" if e.weight_kg else ""))
+    lines += [f"   {i}. {n}: {', '.join(v)}" for i, (n, v) in enumerate(groups.items(), 1)]
+    lines.append(f"   (previsto: {p.title})")
+    return lines
+
+
+def week_text(monday: date, sessions: list[PlannedWorkout], title: str,
+              done: dict[int, Workout] | None = None) -> str:
     sunday = monday + timedelta(days=6)
     lines = [f"🗓️ {title}: {monday.strftime('%d/%m')} – {sunday.strftime('%d/%m')}"]
     by_day: dict[date, list[PlannedWorkout]] = {}
@@ -48,6 +75,9 @@ def week_text(monday: date, sessions: list[PlannedWorkout], title: str) -> str:
             continue
         lines.append(f"▶ {_day_label(d)}")
         for p in by_day[d]:
+            if p.workout_id and (done or {}).get(p.workout_id):
+                lines += done_lines(done[p.workout_id], p)
+                continue
             body = format_planned_lines(p)
             if p.completed:
                 body[0] = body[0].replace("•", "✅", 1)
@@ -70,7 +100,9 @@ def build_weeks(today: date | None = None, weeks: tuple[int, ...] = (0, 1)) -> l
                                        .where(PlannedWorkout.date >= monday,
                                               PlannedWorkout.date <= monday + timedelta(days=6))
                                        .order_by(PlannedWorkout.date, PlannedWorkout.id)))
-            out.append(week_text(monday, sessions, titles.get(w, "Settimana")))
+            ids = [p.workout_id for p in sessions if p.workout_id]
+            done = {x.id: x for x in db.scalars(select(Workout).where(Workout.id.in_(ids)))} if ids else {}
+            out.append(week_text(monday, sessions, titles.get(w, "Settimana"), done))
     return out
 
 

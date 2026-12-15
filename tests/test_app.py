@@ -150,3 +150,76 @@ def test_index_versions_assets(client):
     html = client.get("/").text
     assert '/js/app.js?v=' in html and '/css/app.css?v=' in html
     assert client.get("/js/app.js?v=123").status_code == 200
+
+
+def test_main_lifts_progress(client):
+    from backend.services.stats import lift_key
+
+    assert lift_key("Panca piana") == "bench"
+    assert lift_key("Stacchi rumeni") == "deadlift"
+    assert lift_key("Panca inclinata") is None  # variante, non il fondamentale
+    assert lift_key("Trazioni zavorrate") == "pullup"
+    d1 = (date.today() - timedelta(days=7)).isoformat()
+    d2 = date.today().isoformat()
+    for d, kg, zav in ((d1, 60, 0), (d2, 70, 10)):
+        r = client.post("/api/workouts", json={"sport": "gym", "date": d, "exercises": [
+            {"name": "Squat", "sets": 4, "reps": 5, "weight_kg": kg},
+            {"name": "Squat", "sets": 1, "reps": 1, "weight_kg": kg - 5},
+            {"name": "Dip zavorrati", "sets": 3, "reps": 8, "weight_kg": zav},
+            {"name": "Squat bulgaro", "sets": 3, "reps": 10, "weight_kg": 100},
+        ]})
+        assert r.status_code == 201
+    lifts = {l["key"]: l for l in client.get("/api/stats/summary?weeks=4").json()["lifts"]}
+    sq = lifts["squat"]
+    assert sq["metric"] == "e1rm" and len(sq["sessions"]) == 2
+    assert sq["last"]["value"] == round(70 * (1 + 5 / 30), 1)  # serie migliore 5×70, non il bulgaro
+    assert sq["last"]["sets"] == 5 and sq["delta"] == round(70 * 7 / 6 - 60 * 7 / 6, 1)
+    dip = lifts["dip"]
+    assert dip["metric"] == "weight" and [s["value"] for s in dip["sessions"]] == [0, 10]
+    assert lifts["bench"]["sessions"] == []
+
+
+def test_workout_replaces_planned_session(client):
+    day = (date.today() - timedelta(days=20)).isoformat()
+    other = (date.today() - timedelta(days=19)).isoformat()
+
+    def planned(pid):
+        return next(p for p in client.get(f"/api/planned?from={day}&to={other}").json() if p["id"] == pid)
+
+    # 1) allenamento registrato dopo il piano → collega la sessione dello stesso giorno/disciplina
+    p1 = client.post("/api/planned", json={"date": day, "sport": "gym", "title": "Forza A"}).json()
+    w = client.post("/api/workouts", json={"sport": "gym", "date": day, "duration_sec": 3000}).json()
+    assert planned(p1["id"])["workout_id"] == w["id"] and planned(p1["id"])["completed"]
+
+    # 2) spostato in un altro giorno → la sessione torna da fare
+    body = {"sport": "gym", "date": other, "duration_sec": 3000}
+    client.put(f"/api/workouts/{w['id']}", json=body)
+    assert planned(p1["id"])["workout_id"] is None and not planned(p1["id"])["completed"]
+
+    # 3) sessione aggiunta dopo l'allenamento (anche se già segnata «Fatto») → collegata subito
+    p2 = client.post("/api/planned", json={"date": other, "sport": "gym", "title": "Forza B", "completed": True}).json()
+    assert p2["workout_id"] == w["id"]
+
+    # 4) «Riapri» scollega; eliminare l'allenamento riapre la sessione
+    client.put(f"/api/planned/{p2['id']}", json={**p2, "completed": False})
+    assert planned(p2["id"])["workout_id"] is None
+    client.put(f"/api/planned/{p2['id']}", json={**p2, "completed": True, "workout_id": w["id"]})
+    client.delete(f"/api/workouts/{w['id']}")
+    assert planned(p2["id"])["workout_id"] is None and not planned(p2["id"])["completed"]
+
+
+def test_plan_saved_after_workout_links_it(client):
+    day = (date.today() - timedelta(days=30)).isoformat()
+    w = client.post("/api/workouts", json={"sport": "run", "date": day, "distance_km": 8, "duration_sec": 2700}).json()
+    plan = client.post("/api/plans", json={"title": "Piano tardivo", "sessions": [
+        {"date": day, "sport": "run", "title": "Lento 8 km"}]}).json()
+    assert plan["sessions"][0]["workout_id"] == w["id"] and plan["sessions"][0]["completed"]
+
+    from backend.models import PlannedWorkout, Workout
+    from backend.services.plan_notify import week_text
+
+    p = PlannedWorkout(**{k: v for k, v in plan["sessions"][0].items() if k in ("sport", "title", "workout_id")},
+                       date=date.fromisoformat(day))
+    ww = Workout(id=w["id"], sport="run", date=p.date, distance_km=8, duration_sec=2700)
+    txt = week_text(p.date - timedelta(days=p.date.weekday()), [p], "Settimana", {w["id"]: ww})
+    assert "✅ Corsa" in txt and "8 km" in txt and "(previsto: Lento 8 km)" in txt

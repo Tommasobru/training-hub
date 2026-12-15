@@ -1,6 +1,8 @@
 """Analytics: volumi settimanali/mensili, trend, carico di allenamento, avanzamento obiettivo."""
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections import defaultdict
 from datetime import date, timedelta
 
@@ -74,6 +76,96 @@ def trends(workouts: list[Workout]) -> dict:
             {"date": w.date.isoformat(), "value": round(w.tonnage_kg, 0)} for w in workouts if w.tonnage_kg
         ],
     }
+
+
+# Esercizi fondamentali: (chiave, etichetta, a corpo libero?, regex nome, regex varianti da escludere).
+# Per dip e trazioni il peso registrato è la zavorra, quindi non si stima il massimale.
+MAIN_LIFTS = [
+    ("squat", "Squat", False, r"squat", r"bulgar|split|goblet|jump|salt|front|hack|sissy|pistol|sumo|box|wall|muro|"
+                                        r"air|corpo libero|overhead|manubri|dumbbell|kettlebell|macchin|machine|smith"),
+    ("bench", "Panca piana", False, r"panca|bench", r"inclinat|declinat|incline|decline|manubri|dumbbell|dip|stretta|"
+                                                     r"close|macchin|machine|smith|addominal|crunch|lombar|hyper"),
+    ("deadlift", "Stacchi", False, r"stacc|deadlift|\brdl\b", r"trap|esagonal|hex|sumo|"
+                                                       r"manubri|dumbbell|kettlebell|monopodal|single"),
+    ("ohp", "Military press", False, r"military|lento avanti|overhead press|\bohp\b|shoulder press|press militare",
+     r"manubri|dumbbell|macchin|machine|smith|seduto|seated"),
+    ("pullup", "Trazioni", True, r"trazion|pull ?up|chin ?up", r"assistit|elastic|australian|inverted|\blat\b|negativ"),
+    ("dip", "Dip", True, r"\bdips?\b|\bparallele\b", r"panca|bench|macchin|machine|assistit|elastic"),
+]
+
+
+def _norm(name: str) -> str:
+    s = unicodedata.normalize("NFKD", name.lower()).encode("ascii", "ignore").decode()
+    return re.sub(r"[-_]", " ", s)
+
+
+def lift_key(name: str) -> str | None:
+    """Nome esercizio → chiave del fondamentale (None se non è uno dei sei o è una variante)."""
+    n = _norm(name or "")
+    for key, _label, _bw, inc, exc in MAIN_LIFTS:
+        if re.search(inc, n) and not re.search(exc, n):
+            return key
+    return None
+
+
+def e1rm(weight: float, reps: int) -> float:
+    """Massimale stimato (Epley). Oltre 12 ripetizioni la stima è poco affidabile: si limita a 12."""
+    return weight if reps <= 1 else weight * (1 + min(reps, 12) / 30)
+
+
+def main_lifts(workouts: list[Workout]) -> list[dict]:
+    """Progressi per sessione nei sei fondamentali.
+
+    Bilanciere: valore = massimale stimato della serie migliore.
+    Corpo libero (dip, trazioni): valore = zavorra massima (a parità, più ripetizioni);
+    se non c'è mai zavorra, valore = ripetizioni massime in una serie.
+    """
+    by_lift: dict[str, dict[date, list]] = {k[0]: defaultdict(list) for k in MAIN_LIFTS}
+    for w in workouts:
+        if w.sport != "gym":
+            continue
+        for e in w.exercises:
+            if (key := lift_key(e.name)) and e.reps:
+                by_lift[key][w.date].append(e)
+
+    out = []
+    for key, label, bodyweight, _inc, _exc in MAIN_LIFTS:
+        days = by_lift[key]
+        weighted = any((e.weight_kg or 0) > 0 for rows in days.values() for e in rows)
+        metric = ("weight" if weighted else "reps") if bodyweight else "e1rm"
+        sessions = []
+        for d in sorted(days):
+            rows = days[d]
+            if metric == "e1rm":
+                rows = [e for e in rows if (e.weight_kg or 0) > 0]
+                if not rows:
+                    continue
+                top = max(rows, key=lambda e: e1rm(e.weight_kg, e.reps))
+                value = round(e1rm(top.weight_kg, top.reps), 1)
+            elif metric == "weight":
+                top = max(rows, key=lambda e: (e.weight_kg or 0, e.reps))
+                value = top.weight_kg or 0
+            else:
+                top = max(rows, key=lambda e: e.reps)
+                value = top.reps
+            sessions.append({
+                "date": d.isoformat(),
+                "value": value,
+                "top_weight": top.weight_kg or 0,
+                "top_reps": top.reps,
+                "sets": sum(e.sets or 1 for e in rows),
+                "total_reps": sum((e.sets or 1) * e.reps for e in rows),
+                "volume_kg": round(sum((e.sets or 1) * e.reps * (e.weight_kg or 0) for e in rows)),
+            })
+        best = max(sessions, key=lambda s: s["value"]) if sessions else None
+        out.append({
+            "key": key, "label": label, "bodyweight": bodyweight, "metric": metric,
+            "sessions": sessions,
+            "last": sessions[-1] if sessions else None,
+            "best": best,
+            "delta": round(sessions[-1]["value"] - sessions[0]["value"], 1) if len(sessions) > 1 else None,
+        })
+    return out
 
 
 def load_status(workouts: list[Workout], today: date) -> dict:
@@ -153,6 +245,7 @@ def summary(db: Session, weeks: int = 12, today: date | None = None) -> dict:
         "weekly": weekly_volumes(ws, weeks, today),
         "monthly": monthly_volumes(in_range),
         "trends": trends(in_range),
+        "lifts": main_lifts(in_range),
         "load": load_status(ws, today),
         "this_week": this_week(ws, today),
         "goal": goal_progress(db, ws, today),

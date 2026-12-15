@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from backend.models import PlannedWorkout, TrainingPlan
 from backend.schemas import AdaptChange, TrainingPlanIn
+from backend.services.workouts import link_unplanned
 
 SESSION_FIELDS = ("date", "sport", "title", "description", "target_duration_min", "target_distance_km", "intensity")
 
@@ -22,6 +23,8 @@ def save_plan(db: Session, data: TrainingPlanIn) -> TrainingPlan:
     )
     plan.sessions = [PlannedWorkout(**s.model_dump()) for s in data.sessions]
     db.add(plan)
+    db.flush()
+    link_unplanned(db, plan.start_date, plan.end_date)  # allenamenti già fatti nei giorni del piano
     db.commit()
     db.refresh(plan)
     return plan
@@ -52,5 +55,7 @@ def apply_changes(db: Session, changes: list[AdaptChange]) -> dict:
             res["added"] += 1
         else:
             res["skipped"] += 1
+    db.flush()
+    link_unplanned(db)
     db.commit()
     return res
